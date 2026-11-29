@@ -6,7 +6,7 @@
     <div class="page-header">
         <div>
             <h1>Logs</h1>
-            <p class="page-subtitle">Les {{ maximumDisplayedLogs }} dernières actions, de la plus récente à la plus ancienne.</p>
+            <p class="page-subtitle">{{ totalLogsCount }} action{{ totalLogsCount > 1 ? 's' : '' }} des {{ retentionDays }} derniers jours, de la plus récente à la plus ancienne.</p>
         </div>
     </div>
 
@@ -53,5 +53,20 @@
                 </tbody>
             </table>
         </div>
+
+        {# Navigation entre les pages, seulement s'il y en a plusieurs #}
+        {% if pageCount > 1 %}
+            <nav class="pagination" aria-label="Pages du journal">
+                {# Lien vers la page precedente, sauf sur la premiere page #}
+                {% if currentPage > 1 %}
+                    <a class="button button-small" href="{{ path('admin_logs', {page: currentPage - 1}) }}" rel="prev">Page précédente</a>
+                {% endif %}
+                <span class="pagination-status">Page {{ currentPage }} sur {{ pageCount }}</span>
+                {# Lien vers la page suivante, sauf sur la derniere page #}
+                {% if currentPage < pageCount %}
+                    <a class="button button-small" href="{{ path('admin_logs', {page: currentPage + 1}) }}" rel="next">Page suivante</a>
+                {% endif %}
+            </nav>
+        {% endif %}
     {% endif %}
 {% endblock %}

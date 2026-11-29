@@ -93,6 +93,21 @@ class ApacheVhostManager
     }
 
     /**
+     * Ecrit le vhost d'un site existant selon son etat, qu'il existe deja ou non (resynchronisation des sites).
+     */
+    public function synchronizeVhost(Site $site): void
+    {
+        // Si le vhost existe, on le reecrit, sinon on le cree
+        if ($this->filesystem->exists($this->getVhostFilePath($site))) {
+            $this->updateVhost($site);
+
+            return;
+        }
+
+        $this->createVhost($site);
+    }
+
+    /**
      * Supprime le fichier vhost du site puis recharge Apache.
      */
     public function deleteVhost(Site $site): void

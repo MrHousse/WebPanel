@@ -33,7 +33,8 @@
 #     dans <dossier>.old-<date> (pas supprimee) ;
 #   - installation sur place : le code n'est pas touche, seuls les fichiers generes sont refaits ;
 #   - la cle APP_SECRET existante est conservee ;
-#   - les sites deja crees (vhosts, fichiers, bases, comptes FTP) ne sont pas touches ;
+#   - les sites deja crees gardent leurs fichiers, bases et comptes FTP ; leur configuration systeme
+#     (utilisateur Unix, pool php-fpm, vhost, droits MariaDB) est resynchronisee avec app:sync-sites ;
 #   - les mots de passe MariaDB du panel sont regeneres et reecrits dans .env.local.
 #
 # Journal complet de chaque execution : /var/log/panel-install-<date>.log
@@ -59,6 +60,14 @@ readonly SUSPENDED_PAGE_DIR="/var/www/suspended"
 readonly SITES_LOG_DIR="/var/log/httpd/sites"
 readonly FTP_VIRTUAL_USERS_DIR="/etc/vsftpd/virtual"
 readonly FTP_SSL_DIR="/etc/vsftpd/ssl"
+# Un fichier par compte FTP (guest_username=s_<nom>), ecrit par le helper root
+readonly FTP_USER_CONF_DIR="/etc/vsftpd/user_conf"
+# Helper root appele par le panel via sudo, et modele de pool php-fpm des sites qu'il utilise
+readonly SITE_HELPER_BIN="/usr/local/sbin/panel-site-helper"
+readonly SITE_POOL_TEMPLATE="/usr/local/share/panel/site-pool.conf"
+# Modules Apache desactives : ils executeraient du code ou afficheraient des informations sur tous les sites
+# (un .htaccess peut choisir un handler avec RewriteRule [H=...], par exemple server-status ou lua-script)
+readonly DISABLED_APACHE_MODULES=(status_module info_module lua_module)
 readonly PANEL_SESSION_DIR="/var/lib/php/session-panel"
 # Plage des ports FTP passifs (doit correspondre a vsftpd.conf)
 readonly FTP_PASSIVE_PORT_MIN="30000"
@@ -391,7 +400,8 @@ setup_mariadb() {
 
     # Base du panel et comptes du panel (mots de passe en hexadecimal : rien a echapper)
     # - panel_app : tous les droits sur la base du panel uniquement
-    # - panel_provisioner : cree les utilisateurs des sites et gere uniquement les bases dont le nom commence par site
+    # - panel_provisioner : cree les utilisateurs des sites et gere uniquement les bases dont le nom commence par site ;
+    #   CONNECTION ADMIN lui permet de couper les connexions d'un site suspendu ou supprime (KILL CONNECTION USER)
     #   (le motif echappe site\_% ne fonctionne pas pour GRANT en MariaDB 10.5, d'ou site%)
     mysql <<SQL
 CREATE DATABASE IF NOT EXISTS \`${PANEL_DATABASE}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -400,7 +410,7 @@ ALTER USER '${PANEL_DATABASE_USER}'@'localhost' IDENTIFIED BY '${PANEL_DATABASE_
 GRANT ALL PRIVILEGES ON \`${PANEL_DATABASE}\`.* TO '${PANEL_DATABASE_USER}'@'localhost';
 CREATE USER IF NOT EXISTS '${PROVISIONER_DATABASE_USER}'@'localhost' IDENTIFIED BY '${PROVISIONER_DATABASE_PASSWORD}';
 ALTER USER '${PROVISIONER_DATABASE_USER}'@'localhost' IDENTIFIED BY '${PROVISIONER_DATABASE_PASSWORD}';
-GRANT CREATE USER ON *.* TO '${PROVISIONER_DATABASE_USER}'@'localhost';
+GRANT CREATE USER, CONNECTION ADMIN ON *.* TO '${PROVISIONER_DATABASE_USER}'@'localhost';
 GRANT ALL PRIVILEGES ON \`site%\`.* TO '${PROVISIONER_DATABASE_USER}'@'localhost' WITH GRANT OPTION;
 FLUSH PRIVILEGES;
 SQL
@@ -444,7 +454,8 @@ deploy_project_files() {
             -cf - . | tar -C "${INSTALL_DIR}" --no-same-owner -xf -
     fi
 
-    mkdir -p "${INSTALL_DIR}/var"
+    # var/tmp : fichiers temporaires du pool du panel (open_basedir) ; var/lock : verrous du panel
+    mkdir -p "${INSTALL_DIR}/var/tmp" "${INSTALL_DIR}/var/lock"
     chown -R "${PANEL_USER}:${PANEL_USER}" "${INSTALL_DIR}"
 }
 
@@ -505,8 +516,8 @@ create_system_directories() {
 
     # Vhosts des sites : seul le panel (et root) peut lire et ecrire (un vhost modifiable = commandes en root)
     install -d -o root -g "${PANEL_USER}" -m 2770 "${SITES_CONF_DIR}"
-    # Fichiers des sites : un sous-dossier par site, cree par le panel
-    install -d -o "${PANEL_USER}" -g "${PANEL_USER}" -m 755 "${SITES_ROOT_DIR}"
+    # Fichiers des sites : un sous-dossier par site, cree par le helper root (le panel n'y ecrit plus)
+    install -d -o root -g root -m 755 "${SITES_ROOT_DIR}"
     # Page affichee a la place d'un site suspendu
     install -d -o root -g root -m 755 "${SUSPENDED_PAGE_DIR}"
     install -o root -g root -m 644 "${SOURCE_DIR}/deploy/config/www/suspended.html" "${SUSPENDED_PAGE_DIR}/index.html"
@@ -516,6 +527,8 @@ create_system_directories() {
     install -d -o "${PANEL_USER}" -g "${PANEL_USER}" -m 700 "${PANEL_SESSION_DIR}"
     # Base des comptes FTP virtuels, regeneree par le panel
     install -d -o "${PANEL_USER}" -g "${PANEL_USER}" -m 700 "${FTP_VIRTUAL_USERS_DIR}"
+    # Utilisateur Unix de chaque compte FTP, ecrit par le helper root (le panel ne peut pas le modifier)
+    install -d -o root -g root -m 755 "${FTP_USER_CONF_DIR}"
 
     # Les vhosts deja presents (mise a jour) sont remis a des droits surs
     local vhost_file
@@ -529,11 +542,19 @@ create_system_directories() {
     done
 }
 
-# Configure php-fpm : pool dedie au panel et umask restrictif
+# Configure php-fpm : pool dedie au panel, modele des pools des sites, helper root, OPcache et umask restrictif
 setup_php_fpm() {
     print_step "php-fpm"
 
     install_template "${SOURCE_DIR}/deploy/config/php-fpm/panel.conf" /etc/php-fpm.d/panel.conf 644
+    # Delai laisse aux requetes en cours quand le helper recharge php-fpm (creation ou suppression d'un site)
+    install_template "${SOURCE_DIR}/deploy/config/php-fpm/00-panel-global.conf" /etc/php-fpm.d/00-panel-global.conf 644
+    # Modele des pools des sites et helper qui les cree (root uniquement : un pool modifiable = code en root)
+    install -d -o root -g root -m 755 "$(dirname "${SITE_POOL_TEMPLATE}")"
+    install -o root -g root -m 644 "${SOURCE_DIR}/deploy/config/php-fpm/site-pool.conf" "${SITE_POOL_TEMPLATE}"
+    install -o root -g root -m 755 "${SOURCE_DIR}/deploy/config/sbin/panel-site-helper" "${SITE_HELPER_BIN}"
+    # OPcache : verification des droits avant d'utiliser un script en cache, API reservee au panel
+    install_template "${SOURCE_DIR}/deploy/config/php/99-panel-opcache.ini" /etc/php.d/99-panel-opcache.ini 644
     # Fichiers crees par PHP (panel et sites) non lisibles et non modifiables par les autres utilisateurs
     install -d -m 755 /etc/systemd/system/php-fpm.service.d
     install_template "${SOURCE_DIR}/deploy/config/php-fpm/umask.conf" /etc/systemd/system/php-fpm.service.d/umask.conf 644
@@ -554,6 +575,22 @@ setup_apache() {
     install_template "${SOURCE_DIR}/deploy/config/httpd/zz-sites.conf" /etc/httpd/conf.d/zz-sites.conf 644
     # Rotation des journaux des sites
     install_template "${SOURCE_DIR}/deploy/config/logrotate/panel-sites" /etc/logrotate.d/panel-sites 644
+    disable_apache_modules
+}
+
+# Commente les LoadModule des modules dangereux pour un hebergement mutualise (fichiers d'origine sauvegardes)
+disable_apache_modules() {
+    local module_name
+    local module_file
+    # Boucle sur chaque module a desactiver
+    for module_name in "${DISABLED_APACHE_MODULES[@]}"; do
+        # Boucle sur chaque fichier de chargement de modules qui contient ce module
+        while read -r module_file; do
+            backup_original_file "${module_file}"
+            sed -i -E "s/^([[:space:]]*LoadModule[[:space:]]+${module_name}[[:space:]])/# Desactive par le panel : \1/" "${module_file}"
+        done < <(grep -lE "^[[:space:]]*LoadModule[[:space:]]+${module_name}[[:space:]]" /etc/httpd/conf.modules.d/*.conf 2> /dev/null || true)
+    done
+    print_info "modules desactives : ${DISABLED_APACHE_MODULES[*]}"
 }
 
 # Autorise le panel a tester et recharger la configuration Apache, et rien d'autre
@@ -589,6 +626,17 @@ setup_vsftpd() {
         chmod 644 "${FTP_SSL_DIR}/vsftpd.crt"
         print_info "certificat auto-signe cree pour ${PANEL_HOST}"
     fi
+}
+
+# Installe la purge quotidienne du journal des actions (timer systemd)
+setup_action_log_purge() {
+    print_step "Purge du journal des actions"
+
+    install_template "${SOURCE_DIR}/deploy/config/systemd/panel-action-log-purge.service" /etc/systemd/system/panel-action-log-purge.service 644
+    install_template "${SOURCE_DIR}/deploy/config/systemd/panel-action-log-purge.timer" /etc/systemd/system/panel-action-log-purge.timer 644
+    systemctl daemon-reload
+    systemctl enable -q --now panel-action-log-purge.timer
+    print_info "timer : $(systemctl is-active panel-action-log-purge.timer)"
 }
 
 # Installe les dependances PHP, compile les assets, met a jour le schema de la base et prepare le cache
@@ -638,6 +686,13 @@ start_services() {
         systemctl restart "${service_name}"
         print_info "${service_name} : $(systemctl is-active "${service_name}")"
     done
+}
+
+# Resynchronise la configuration systeme des sites existants (utilisateur Unix, pool php-fpm, vhost,
+# lien FTP, droits MariaDB). Sert aussi a migrer les sites crees avant l'isolation par site.
+sync_existing_sites() {
+    print_step "Resynchronisation des sites existants"
+    run_console app:sync-sites
 }
 
 # Ouvre les ports dans le pare-feu, seulement si firewalld est actif
@@ -710,6 +765,17 @@ check_installation() {
         fail "la page de connexion repond ${login_status} au lieu de 200. Voir ${INSTALL_DIR}/var/log/prod.log, /var/log/httpd/panel-error.log et ${INSTALL_DIR}/var/log/php-error.log"
     fi
 
+    # Aucun module dangereux ne doit rester charge par Apache
+    local loaded_module
+    # Boucle sur chaque module qui devait etre desactive
+    for loaded_module in "${DISABLED_APACHE_MODULES[@]}"; do
+        # Module encore present dans la liste des modules charges : la desactivation a echoue
+        if httpd -M 2> /dev/null | grep -qw "${loaded_module}"; then
+            fail "le module Apache ${loaded_module} est encore charge (voir /etc/httpd/conf.modules.d/)."
+        fi
+    done
+    print_info "modules Apache dangereux : desactives"
+
     # La feuille de style compilee doit etre servie (sinon le panel s'affiche sans mise en forme)
     local stylesheet_path
     local stylesheet_status
@@ -768,8 +834,10 @@ main() {
     setup_sudoers
     setup_vsftpd
     build_project
+    setup_action_log_purge
     apply_project_permissions
     start_services
+    sync_existing_sites
     open_firewall_ports
     create_admin_account
     check_installation

@@ -17,6 +17,7 @@ class ActionLogger
 {
     public const string ACTION_LOGIN = 'connexion';
     public const string ACTION_LOGIN_FAILURE = 'connexion_refusee';
+    public const string ACTION_LOGIN_THROTTLED = 'connexion_bloquee';
     public const string ACTION_LOGOUT = 'deconnexion';
     public const string ACTION_SITE_CREATE = 'creation_site';
     public const string ACTION_SITE_SUSPEND = 'suspension_site';
@@ -30,6 +31,7 @@ class ActionLogger
     public const array ACTION_LABELS = [
         self::ACTION_LOGIN => 'Connexion',
         self::ACTION_LOGIN_FAILURE => 'Connexion refusée',
+        self::ACTION_LOGIN_THROTTLED => 'Connexion bloquée (trop d\'essais)',
         self::ACTION_LOGOUT => 'Déconnexion',
         self::ACTION_SITE_CREATE => 'Création de site',
         self::ACTION_SITE_SUSPEND => 'Suspension de site',

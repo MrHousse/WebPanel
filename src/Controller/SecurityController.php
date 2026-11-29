@@ -32,8 +32,9 @@ class SecurityController extends AbstractController
 
     /**
      * Deconnexion : cette fonction n'est jamais executee, Symfony intercepte la route (logout dans security.yaml).
+     * Uniquement en POST, avec le jeton anti-falsification envoye par le formulaire de la barre du haut.
      */
-    #[Route('/logout', name: 'logout', methods: ['GET'])]
+    #[Route('/logout', name: 'logout', methods: ['POST'])]
     public function logout(): never
     {
         throw new \LogicException('Cette route est interceptée par le pare-feu de Symfony.');

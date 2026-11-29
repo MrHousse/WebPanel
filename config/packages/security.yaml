@@ -19,7 +19,7 @@ security:
             lazy: true
             provider: panel_users
 
-            # Refuse la connexion des comptes dont le site est suspendu
+            # Refuse la connexion des comptes dont le site est suspendu (apres verification du mot de passe)
             user_checker: App\Security\SiteUserChecker
 
             # Connexion par formulaire sur /login
@@ -34,9 +34,13 @@ security:
                 max_attempts: 5
                 interval: '1 minute'
 
+            # Deconnexion uniquement par un formulaire POST avec jeton anti-falsification (jeton sans etat "logout",
+            # voir csrf.yaml) : un autre site ne peut pas deconnecter l'admin avec un simple lien ou une image
             logout:
                 path: logout
                 target: login
+                enable_csrf: true
+                csrf_token_id: logout
 
     # L'admin a aussi tous les droits d'un utilisateur de site
     role_hierarchy:

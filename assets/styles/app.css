@@ -267,6 +267,12 @@ code {
     font-weight: 500;
 }
 
+/* Formulaire de deconnexion (POST) : affiche comme un simple bouton dans la barre du haut */
+.logout-form {
+    display: inline;
+    margin: 0;
+}
+
 .content {
     max-width: 1160px;
     margin: 0 auto;
@@ -1194,4 +1200,17 @@ code {
     .doc {
         padding: 8px 20px 24px;
     }
+}
+
+/* Navigation entre les pages du journal des actions */
+.pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 16px;
+}
+
+.pagination-status {
+    color: var(--color-muted);
 }

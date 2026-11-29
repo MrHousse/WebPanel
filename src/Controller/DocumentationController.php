@@ -36,6 +36,8 @@ class DocumentationController extends AbstractController
         string $ftpHost,
         #[Autowire('%env(int:FTP_PORT)%')]
         int $ftpPort,
+        #[Autowire('%env(int:ACTION_LOG_RETENTION_DAYS)%')]
+        int $actionLogRetentionDays,
     ): Response {
         return $this->render('documentation/show.html.twig', [
             'configuration' => [
@@ -47,6 +49,7 @@ class DocumentationController extends AbstractController
                 'ftpUsersDirectory' => $ftpUsersDirectory,
                 'ftpHost' => $ftpHost,
                 'ftpPort' => $ftpPort,
+                'actionLogRetentionDays' => $actionLogRetentionDays,
             ],
         ]);
     }

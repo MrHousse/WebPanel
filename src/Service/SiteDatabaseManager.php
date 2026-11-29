@@ -9,12 +9,12 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
 /**
  * Cree, suspend, reactive et supprime la base MariaDB et l'utilisateur MariaDB d'un site.
  *
- * Utilise le compte panel_provisioner, qui n'a des droits que sur les bases "site..."
- * et le droit de creer des utilisateurs. Ce n'est pas le compte du panel lui-meme.
+ * Utilise le compte panel_provisioner, qui n'a des droits que sur les bases "site...", le droit de creer
+ * des utilisateurs et celui de couper leurs connexions (CONNECTION ADMIN). Ce n'est pas le compte du panel lui-meme.
  *
  * Protection contre les injections SQL :
  * - toutes les requetes qui l'acceptent sont preparees avec des parametres (vraie preparation cote MariaDB) ;
- * - MariaDB refuse les parametres dans CREATE DATABASE, CREATE USER, GRANT, REVOKE et DROP.
+ * - MariaDB refuse les parametres dans CREATE DATABASE, CREATE USER, ALTER USER, GRANT, REVOKE, KILL et DROP.
  *   Pour celles-ci, les noms sont verifies par liste blanche (IDENTIFIER_PATTERN) puis echappes,
  *   et le mot de passe n'est jamais insere : on insere seulement son hash, calcule par une requete preparee
  *   et verifie par PASSWORD_HASH_PATTERN.
@@ -31,6 +31,14 @@ class SiteDatabaseManager
      * Format d'un hash de mot de passe MariaDB (mysql_native_password) : une etoile et 40 caracteres hexadecimaux.
      */
     private const string PASSWORD_HASH_PATTERN = '/^\*[0-9A-F]{40}\z/';
+
+    /**
+     * Droits donnes a l'utilisateur d'un site sur sa base : ce dont un CMS a besoin, sans EVENT
+     * (un evenement planifie continuerait de tourner sous le compte du site meme apres sa suspension).
+     */
+    private const string SITE_DATABASE_PRIVILEGES = 'SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX, ALTER, '
+        .'CREATE TEMPORARY TABLES, LOCK TABLES, CREATE VIEW, SHOW VIEW, TRIGGER, REFERENCES, '
+        .'CREATE ROUTINE, ALTER ROUTINE, EXECUTE';
 
     /**
      * Connexion MariaDB ouverte a la premiere utilisation.
@@ -53,7 +61,7 @@ class SiteDatabaseManager
     }
 
     /**
-     * Cree la base du site, son utilisateur avec le mot de passe donne, et lui donne tous les droits sur sa base.
+     * Cree la base du site, son utilisateur avec le mot de passe donne, et lui donne les droits sur sa base.
      *
      * Si une etape echoue, seul ce que cette fonction vient de creer est supprime :
      * une base ou un utilisateur qui existait avant n'est jamais touche.
@@ -96,32 +104,68 @@ class SiteDatabaseManager
     }
 
     /**
-     * Suspend l'acces a la base : retire tous les droits de l'utilisateur sur sa base, sans rien supprimer.
-     * Les connexions deja ouvertes gardent leur acces jusqu'a leur fermeture (fonctionnement de MariaDB).
+     * Suspend l'acces a la base sans rien supprimer : retrait de tous les droits, compte verrouille
+     * (plus aucune nouvelle connexion) et connexions deja ouvertes coupees.
      */
     public function suspendDatabase(Site $site): void
     {
-        $databaseName = $this->quoteDatabaseName($site->getDatabaseName());
         $databaseAccount = $this->quoteDatabaseAccount($site->getDatabaseUser());
 
-        // Retrait des droits, toute erreur MariaDB est convertie en message lisible
+        // Retrait des droits, verrouillage et coupure des connexions, toute erreur MariaDB est convertie en message lisible
         try {
-            $this->getConnection()->exec(sprintf('REVOKE ALL PRIVILEGES ON %s.* FROM %s', $databaseName, $databaseAccount));
+            $this->getConnection()->exec(sprintf('REVOKE ALL PRIVILEGES, GRANT OPTION FROM %s', $databaseAccount));
+            $this->getConnection()->exec(sprintf('ALTER USER %s ACCOUNT LOCK', $databaseAccount));
+            $this->getConnection()->exec(sprintf('KILL CONNECTION USER %s', $databaseAccount));
         } catch (\PDOException $exception) {
             throw new SiteProvisioningException(sprintf('Impossible de suspendre la base %s : %s', $site->getDatabaseName(), $exception->getMessage()), 0, $exception);
         }
     }
 
     /**
-     * Reactive l'acces a la base : redonne tous les droits a l'utilisateur sur sa base.
+     * Reactive l'acces a la base : compte deverrouille et droits rendus sur sa base.
      */
     public function reactivateDatabase(Site $site): void
     {
+        $databaseAccount = $this->quoteDatabaseAccount($site->getDatabaseUser());
+
+        // Deverrouillage du compte, toute erreur MariaDB est convertie en message lisible
+        try {
+            $this->getConnection()->exec(sprintf('ALTER USER %s ACCOUNT UNLOCK', $databaseAccount));
+        } catch (\PDOException $exception) {
+            throw new SiteProvisioningException(sprintf('Impossible de réactiver la base %s : %s', $site->getDatabaseName(), $exception->getMessage()), 0, $exception);
+        }
+
         $this->grantDatabasePrivileges($site);
     }
 
     /**
+     * Remet les droits MariaDB d'un site existant a l'etat attendu (liste explicite de droits si le site est actif,
+     * compte verrouille sans droit s'il est suspendu). Sert a mettre a jour les sites crees avec d'anciens droits.
+     */
+    public function synchronizeDatabasePrivileges(Site $site): void
+    {
+        // Si le site est suspendu, on applique la suspension complete (sans effet si elle est deja en place)
+        if ($site->isSuspended()) {
+            $this->suspendDatabase($site);
+
+            return;
+        }
+
+        $databaseAccount = $this->quoteDatabaseAccount($site->getDatabaseUser());
+
+        // Retrait de tous les anciens droits (ALL PRIVILEGES compris) avant de donner la liste explicite
+        try {
+            $this->getConnection()->exec(sprintf('REVOKE ALL PRIVILEGES, GRANT OPTION FROM %s', $databaseAccount));
+        } catch (\PDOException $exception) {
+            throw new SiteProvisioningException(sprintf('Impossible de mettre à jour les droits de %s : %s', $site->getDatabaseUser(), $exception->getMessage()), 0, $exception);
+        }
+
+        $this->reactivateDatabase($site);
+    }
+
+    /**
      * Supprime la base du site et son utilisateur (sans erreur s'ils n'existent deja plus).
+     * Le compte est d'abord verrouille et ses connexions coupees : aucune session ouverte ne survit a la suppression.
      */
     public function deleteDatabase(Site $site): void
     {
@@ -130,6 +174,8 @@ class SiteDatabaseManager
 
         // Execution des requetes, toute erreur MariaDB est convertie en message lisible
         try {
+            $this->getConnection()->exec(sprintf('ALTER USER IF EXISTS %s ACCOUNT LOCK', $databaseAccount));
+            $this->getConnection()->exec(sprintf('KILL CONNECTION USER %s', $databaseAccount));
             $this->getConnection()->exec(sprintf('DROP DATABASE IF EXISTS %s', $databaseName));
             $this->getConnection()->exec(sprintf('DROP USER IF EXISTS %s', $databaseAccount));
         } catch (\PDOException $exception) {
@@ -138,7 +184,7 @@ class SiteDatabaseManager
     }
 
     /**
-     * Donne tous les droits a l'utilisateur du site sur sa base.
+     * Donne a l'utilisateur du site la liste explicite de droits sur sa base (voir SITE_DATABASE_PRIVILEGES).
      */
     private function grantDatabasePrivileges(Site $site): void
     {
@@ -147,7 +193,7 @@ class SiteDatabaseManager
 
         // Attribution des droits, toute erreur MariaDB est convertie en message lisible
         try {
-            $this->getConnection()->exec(sprintf('GRANT ALL PRIVILEGES ON %s.* TO %s', $databaseName, $databaseAccount));
+            $this->getConnection()->exec(sprintf('GRANT %s ON %s.* TO %s', self::SITE_DATABASE_PRIVILEGES, $databaseName, $databaseAccount));
         } catch (\PDOException $exception) {
             throw new SiteProvisioningException(sprintf('Impossible de donner les droits à %s : %s', $site->getDatabaseUser(), $exception->getMessage()), 0, $exception);
         }

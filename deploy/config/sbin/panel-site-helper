@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+#
+# Helper root du panel d'hebergement : seule porte d'entree du panel vers les operations systeme d'un site
+# (utilisateur Unix, dossiers, pool php-fpm, compte FTP, processus).
+#
+# Installe dans /usr/local/sbin/panel-site-helper (root:root 0755) par deploy/install.sh.
+# Le panel l'appelle via sudo (voir /etc/sudoers.d/panel) : tout argument est donc considere comme hostile
+# et verifie par liste blanche avant usage.
+#
+# Utilisation :
+#   panel-site-helper create NOM   cree l'utilisateur s_NOM, les dossiers, le pool php-fpm et le lien FTP ;
+#                                  la page d'accueil (64 Kio maximum) est lue sur l'entree standard
+#   panel-site-helper ensure NOM   cree ou repare ce qui manque (sert aussi a migrer les sites existants)
+#   panel-site-helper stop NOM     tue tous les processus de s_NOM (sessions FTP, PHP en cours)
+#   panel-site-helper delete NOM   supprime tout ce qui precede, dossier du site compris
+#
+# Organisation d'un site :
+#   /var/www/sites/NOM            root:root   0755  racine du chroot FTP (non modifiable par le site)
+#   /var/www/sites/NOM/public     s_NOM:apache 2750 racine web (setgid : les fichiers crees restent lisibles par Apache)
+#   /var/www/sites/NOM/tmp        s_NOM:s_NOM 0700  fichiers temporaires et envois de fichiers PHP
+#   /var/www/sites/NOM/sessions   s_NOM:s_NOM 0700  sessions PHP du site
+#   /var/www/sites/NOM/logs       s_NOM:s_NOM 0750  journal des erreurs PHP du site
+#   /etc/php-fpm.d/site-NOM.conf  pool php-fpm du site (utilisateur s_NOM, socket /run/php-fpm/site-NOM.sock)
+#   /etc/vsftpd/user_conf/NOM     guest_username=s_NOM : le compte FTP agit en tant qu'utilisateur du site
+
+set -Eeuo pipefail
+umask 022
+
+# Dossiers et fichiers geres (doivent correspondre a .env du panel et a deploy/install.sh)
+readonly SITES_ROOT_DIR="/var/www/sites"
+readonly PHP_FPM_POOL_DIR="/etc/php-fpm.d"
+readonly PHP_FPM_POOL_TEMPLATE="/usr/local/share/panel/site-pool.conf"
+readonly FTP_USER_CONF_DIR="/etc/vsftpd/user_conf"
+# Utilisateur systeme du panel (proprietaire des anciens dossiers de sites, avant la migration)
+readonly PANEL_USER="panel"
+# Utilisateur d'Apache (proprietaire des fichiers crees par l'ancien pool commun des sites)
+readonly APACHE_USER="apache"
+# Groupe d'Apache : il doit pouvoir lire la racine web des sites
+readonly APACHE_GROUP="apache"
+# Prefixe des utilisateurs Unix des sites, et commentaire qui marque un utilisateur cree par ce helper
+readonly SITE_USER_PREFIX="s_"
+readonly SITE_USER_COMMENT="panel-site"
+# Taille maximale de la page d'accueil lue sur l'entree standard
+readonly WELCOME_PAGE_MAX_BYTES=65536
+
+# Affiche une erreur sur la sortie d'erreur (relayee par le panel) et arrete le helper
+fail() {
+    echo "panel-site-helper : $*" >&2
+    exit 1
+}
+
+# Verifie le nom du site : meme regle que l'entite Site du panel (minuscules et chiffres, 3 a 30 caracteres)
+assert_site_name() {
+    local site_name="$1"
+    # Le nom doit respecter exactement la liste blanche, sinon on refuse avant toute action
+    if [[ ! "${site_name}" =~ ^[a-z][a-z0-9]{2,29}$ ]]; then
+        fail "nom de site invalide."
+    fi
+}
+
+# Indique si l'utilisateur Unix existe
+site_user_exists() {
+    id -u "$1" > /dev/null 2>&1
+}
+
+# Verifie qu'un utilisateur existant a bien ete cree par ce helper (commentaire et dossier attendus),
+# pour ne jamais modifier ou supprimer un compte systeme qui porterait le meme nom par hasard
+assert_site_user_owned_by_helper() {
+    local site_user="$1"
+    local site_directory="$2"
+    local passwd_entry
+    passwd_entry="$(getent passwd "${site_user}")"
+    # Champ 5 = commentaire, champ 6 = dossier personnel
+    if [[ "$(cut -d: -f5 <<< "${passwd_entry}")" != "${SITE_USER_COMMENT}" || "$(cut -d: -f6 <<< "${passwd_entry}")" != "${site_directory}" ]]; then
+        fail "l'utilisateur ${site_user} existe mais n'a pas ete cree par le panel, rien n'est modifie."
+    fi
+}
+
+# Cree l'utilisateur Unix du site s'il n'existe pas (sans shell, sans mot de passe, sans dossier cree par useradd)
+ensure_site_user() {
+    local site_user="$1"
+    local site_directory="$2"
+    # Utilisateur deja present : on verifie seulement qu'il appartient au panel
+    if site_user_exists "${site_user}"; then
+        assert_site_user_owned_by_helper "${site_user}" "${site_directory}"
+        return
+    fi
+    useradd --system --user-group --no-create-home --home-dir "${site_directory}" \
+        --shell /sbin/nologin --comment "${SITE_USER_COMMENT}" "${site_user}"
+}
+
+# Cree ou remet les dossiers du site avec les bons proprietaires et droits.
+# Les fichiers appartenant encore au panel (sites crees avant l'isolation) sont donnes a l'utilisateur du site.
+ensure_site_directories() {
+    local site_user="$1"
+    local site_directory="$2"
+    local public_directory="${site_directory}/public"
+
+    # Racine du chroot FTP : root uniquement, le site ne peut pas la modifier
+    install -d -o root -g root -m 755 "${site_directory}"
+
+    # Migration d'un ancien site : les fichiers crees par le panel (FTP) ou par l'ancien pool commun (apache)
+    # passent a l'utilisateur du site. Le PHP de l'ancien pool peut encore tourner pendant la migration :
+    # - find ne suit jamais les liens symboliques, et -execdir travaille depuis le dossier qui contient chaque
+    #   fichier (un dossier parent remplace par un lien symbolique entre-temps n'est pas suivi) ;
+    # - chown -h et chgrp -h modifient un lien lui-meme, jamais sa cible ;
+    # - aucun chmod sur les fichiers : seul le bit setgid est ajoute aux dossiers (au pire, sur un dossier vise
+    #   par un lien pose entre-temps, il fait heriter le groupe de ce dossier, sans donner aucun droit).
+    if [[ -n "$(find "${site_directory}" -mindepth 1 \( -user "${PANEL_USER}" -o -user "${APACHE_USER}" \) -print -quit)" ]]; then
+        find "${site_directory}" -mindepth 1 \( -user "${PANEL_USER}" -o -user "${APACHE_USER}" \) -execdir chown -h "${site_user}:${site_user}" {} +
+        # Racine web : groupe apache pour qu'Apache lise les fichiers, setgid pour que les nouveaux fichiers le gardent
+        # (les autres utilisateurs ne peuvent pas traverser public/, en 2750, donc les droits "autres" du contenu sont sans effet)
+        if [[ -d "${public_directory}" && ! -L "${public_directory}" ]]; then
+            find "${public_directory}" -mindepth 1 ! -type l -execdir chgrp -h "${APACHE_GROUP}" {} +
+            find "${public_directory}" -mindepth 1 -type d -execdir chmod g+s {} +
+        fi
+    fi
+
+    # Un lien symbolique a la place d'un dossier attendu est refuse (il pourrait pointer n'importe ou)
+    local expected_directory
+    # Boucle sur chaque dossier attendu dans le site
+    for expected_directory in public tmp sessions logs; do
+        # Un lien symbolique ne doit jamais etre suivi par install ou chown
+        if [[ -L "${site_directory}/${expected_directory}" ]]; then
+            fail "${site_directory}/${expected_directory} est un lien symbolique, migration refusee."
+        fi
+    done
+
+    install -d -o "${site_user}" -g "${APACHE_GROUP}" -m 2750 "${public_directory}"
+    install -d -o "${site_user}" -g "${site_user}" -m 700 "${site_directory}/tmp"
+    install -d -o "${site_user}" -g "${site_user}" -m 700 "${site_directory}/sessions"
+    install -d -o "${site_user}" -g "${site_user}" -m 750 "${site_directory}/logs"
+}
+
+# Ecrit le pool php-fpm du site a partir du modele, verifie la conf php-fpm et recharge php-fpm.
+# Si php-fpm refuse la conf, le fichier est retire pour ne pas bloquer le service.
+ensure_php_fpm_pool() {
+    local site_name="$1"
+    local site_user="$2"
+    local site_directory="$3"
+    local pool_file="${PHP_FPM_POOL_DIR}/site-${site_name}.conf"
+    local new_pool_content
+
+    # Le modele doit exister (installe par deploy/install.sh)
+    if [[ ! -f "${PHP_FPM_POOL_TEMPLATE}" ]]; then
+        fail "modele de pool introuvable : ${PHP_FPM_POOL_TEMPLATE}."
+    fi
+
+    new_pool_content="$(sed -e "s#__SITE_NAME__#${site_name}#g" \
+        -e "s#__SITE_USER__#${site_user}#g" \
+        -e "s#__SITE_DIR__#${site_directory}#g" \
+        "${PHP_FPM_POOL_TEMPLATE}")"
+
+    # Pool deja a jour : rien a ecrire ni a recharger
+    if [[ -f "${pool_file}" && "$(cat "${pool_file}")" == "${new_pool_content}" ]]; then
+        return
+    fi
+
+    printf '%s\n' "${new_pool_content}" > "${pool_file}"
+    chmod 644 "${pool_file}"
+
+    # Conf refusee par php-fpm : on retire le pool avant de remonter l'erreur
+    if ! php-fpm -t > /dev/null 2>&1; then
+        rm -f -- "${pool_file}"
+        fail "php-fpm refuse la configuration du pool ${pool_file}."
+    fi
+
+    reload_php_fpm
+}
+
+# Recharge php-fpm sans couper les requetes en cours des autres pools
+reload_php_fpm() {
+    # Echec du rechargement : le message de systemctl est relaye au panel
+    if ! systemctl reload php-fpm; then
+        fail "rechargement de php-fpm impossible."
+    fi
+}
+
+# Indique a vsftpd que le compte FTP virtuel du site agit en tant qu'utilisateur Unix du site
+ensure_ftp_user_conf() {
+    local site_name="$1"
+    local site_user="$2"
+    install -d -o root -g root -m 755 "${FTP_USER_CONF_DIR}"
+    printf 'guest_username=%s\n' "${site_user}" > "${FTP_USER_CONF_DIR}/${site_name}"
+    chmod 644 "${FTP_USER_CONF_DIR}/${site_name}"
+}
+
+# Tue tous les processus de l'utilisateur du site (sessions FTP, scripts PHP en cours).
+# Le pool php-fpm relance de nouveaux processus a la demande, mais un site suspendu ne recoit plus de requete PHP.
+stop_site_processes() {
+    local site_user="$1"
+    # Sans utilisateur, il n'y a aucun processus a tuer
+    if ! site_user_exists "${site_user}"; then
+        return
+    fi
+    # pkill renvoie 1 quand aucun processus ne correspond : ce n'est pas une erreur ici
+    pkill -KILL -u "${site_user}" || true
+}
+
+# Lit la page d'accueil sur l'entree standard et l'ecrit dans la racine web du site
+write_welcome_page() {
+    local site_user="$1"
+    local site_directory="$2"
+    local welcome_page_path="${site_directory}/public/index.html"
+    # La page est lue avec une taille maximale, puis ecrite en tant que root dans un dossier deja verifie
+    head -c "${WELCOME_PAGE_MAX_BYTES}" > "${welcome_page_path}"
+    chown "${site_user}:${APACHE_GROUP}" "${welcome_page_path}"
+    chmod 640 "${welcome_page_path}"
+}
+
+# Commande create : nouveau site, refuse si le dossier ou l'utilisateur existe deja
+command_create() {
+    local site_name="$1"
+    local site_user="${SITE_USER_PREFIX}${site_name}"
+    local site_directory="${SITES_ROOT_DIR}/${site_name}"
+
+    # Un dossier ou un utilisateur deja present signifie un ancien site non nettoye : on ne melange pas
+    if [[ -e "${site_directory}" || -L "${site_directory}" ]]; then
+        fail "le dossier ${site_directory} existe deja."
+    fi
+    if site_user_exists "${site_user}"; then
+        fail "l'utilisateur ${site_user} existe deja."
+    fi
+
+    # En cas d'echec a mi-chemin (commande en erreur ou fail), tout ce qui vient d'etre cree est retire a la sortie
+    CREATED_SITE_NAME="${site_name}"
+    trap 'cancel_site_creation $?' EXIT
+
+    ensure_site_user "${site_user}" "${site_directory}"
+    ensure_site_directories "${site_user}" "${site_directory}"
+    write_welcome_page "${site_user}" "${site_directory}"
+    ensure_ftp_user_conf "${site_name}" "${site_user}"
+    ensure_php_fpm_pool "${site_name}" "${site_user}" "${site_directory}"
+
+    # Creation terminee : plus rien a annuler
+    CREATED_SITE_NAME=""
+    trap - EXIT
+}
+
+# Nom du site en cours de creation, vide quand il n'y a rien a annuler
+CREATED_SITE_NAME=""
+
+# Appelee a la sortie du helper pendant une creation : si elle a echoue, retire ce qui a deja ete cree
+cancel_site_creation() {
+    local exit_code="$1"
+    # Seule une creation interrompue par une erreur est annulee
+    if (( exit_code != 0 )) && [[ -n "${CREATED_SITE_NAME}" ]]; then
+        local site_name="${CREATED_SITE_NAME}"
+        CREATED_SITE_NAME=""
+        command_delete "${site_name}" > /dev/null 2>&1 || true
+    fi
+}
+
+# Commande ensure : cree ou repare tout ce qui manque, sans toucher au contenu du site
+command_ensure() {
+    local site_name="$1"
+    local site_user="${SITE_USER_PREFIX}${site_name}"
+    local site_directory="${SITES_ROOT_DIR}/${site_name}"
+
+    # Le dossier du site ne doit pas etre un lien symbolique (il pourrait pointer vers un dossier systeme)
+    if [[ -L "${site_directory}" ]]; then
+        fail "${site_directory} est un lien symbolique, refuse."
+    fi
+
+    ensure_site_user "${site_user}" "${site_directory}"
+    ensure_site_directories "${site_user}" "${site_directory}"
+    ensure_ftp_user_conf "${site_name}" "${site_user}"
+    ensure_php_fpm_pool "${site_name}" "${site_user}" "${site_directory}"
+}
+
+# Commande stop : coupe tout ce que le site fait en ce moment (appelee a la suspension)
+command_stop() {
+    local site_name="$1"
+    local site_user="${SITE_USER_PREFIX}${site_name}"
+    # Seul un utilisateur cree par le panel peut etre vise
+    if site_user_exists "${site_user}"; then
+        assert_site_user_owned_by_helper "${site_user}" "${SITES_ROOT_DIR}/${site_name}"
+    fi
+    stop_site_processes "${site_user}"
+}
+
+# Commande delete : supprime tout ce qui concerne le site (sans erreur si une partie n'existe deja plus)
+command_delete() {
+    local site_name="$1"
+    local site_user="${SITE_USER_PREFIX}${site_name}"
+    local site_directory="${SITES_ROOT_DIR}/${site_name}"
+    local pool_file="${PHP_FPM_POOL_DIR}/site-${site_name}.conf"
+
+    # Seul un utilisateur cree par le panel peut etre supprime
+    if site_user_exists "${site_user}"; then
+        assert_site_user_owned_by_helper "${site_user}" "${site_directory}"
+    fi
+
+    # 1. Plus aucun processus du site (FTP, PHP)
+    stop_site_processes "${site_user}"
+
+    # 2. Plus de pool php-fpm : php-fpm ne relance plus de processus pour ce site
+    if [[ -f "${pool_file}" ]]; then
+        rm -f -- "${pool_file}"
+        reload_php_fpm
+    fi
+
+    # 3. Plus de lien FTP vers l'utilisateur du site
+    rm -f -- "${FTP_USER_CONF_DIR}/${site_name}"
+
+    # 4. Utilisateur Unix et son groupe (les processus relances entre-temps sont tues une seconde fois)
+    if site_user_exists "${site_user}"; then
+        stop_site_processes "${site_user}"
+        userdel "${site_user}"
+    fi
+
+    # 5. Fichiers du site : rm ne suit pas les liens symboliques et ne sort pas du systeme de fichiers
+    if [[ -L "${site_directory}" ]]; then
+        rm -f -- "${site_directory}"
+    elif [[ -d "${site_directory}" ]]; then
+        rm -rf --one-file-system -- "${site_directory}"
+    fi
+}
+
+# Programme principal : une commande et un nom de site, rien d'autre
+main() {
+    # Le helper modifie le systeme : il doit tourner en root
+    if (( EUID != 0 )); then
+        fail "doit etre lance en root (via sudo)."
+    fi
+    # Exactement deux arguments attendus
+    if (( $# != 2 )); then
+        fail "utilisation : panel-site-helper create|ensure|stop|delete NOM"
+    fi
+
+    local command_name="$1"
+    local site_name="$2"
+    assert_site_name "${site_name}"
+
+    # Chaque commande connue appelle sa fonction, toute autre valeur est refusee
+    case "${command_name}" in
+        create) command_create "${site_name}" ;;
+        ensure) command_ensure "${site_name}" ;;
+        stop) command_stop "${site_name}" ;;
+        delete) command_delete "${site_name}" ;;
+        *) fail "commande inconnue." ;;
+    esac
+}
+
+main "$@"
