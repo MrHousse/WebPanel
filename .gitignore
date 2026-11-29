@@ -44,9 +44,8 @@
 ###< symfony/asset-mapper ###
 
 ###> notes et fichiers des assistants IA ###
-# Notes personnelles (readme du projet, non publie)
+# Notes personnelles (readme.md en minuscules, non publie ; le README.md en majuscules est celui du depot)
 /readme.md
-/README.md
 # Consignes et reglages des assistants IA (Claude Code et autres), inutiles au fonctionnement du panel
 /AGENTS.md
 /CLAUDE.md
