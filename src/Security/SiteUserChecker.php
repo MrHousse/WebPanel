@@ -15,9 +15,18 @@ use Symfony\Component\Security\Core\User\UserInterface;
 class SiteUserChecker implements UserCheckerInterface
 {
     /**
-     * Avant la verification du mot de passe : refuse la connexion si le site du compte est suspendu.
+     * Avant la verification du mot de passe : aucune verification.
+     * Le controle du site suspendu est fait apres (checkPostAuth) : fait ici, il indiquerait a n'importe qui,
+     * sans mot de passe, quels comptes appartiennent a un site suspendu.
      */
     public function checkPreAuth(UserInterface $user): void
+    {
+    }
+
+    /**
+     * Apres la verification du mot de passe : refuse la connexion si le site du compte est suspendu.
+     */
+    public function checkPostAuth(UserInterface $user, ?TokenInterface $token = null): void
     {
         // Si ce n'est pas un utilisateur du panel, il n'y a rien a verifier
         if (!$user instanceof User) {
@@ -28,12 +37,5 @@ class SiteUserChecker implements UserCheckerInterface
         if (true === $user->getSite()?->isSuspended()) {
             throw new CustomUserMessageAccountStatusException('Ce site est suspendu, la connexion au panel est impossible. Contacte l\'administrateur.');
         }
-    }
-
-    /**
-     * Apres la verification du mot de passe : aucune verification supplementaire.
-     */
-    public function checkPostAuth(UserInterface $user, ?TokenInterface $token = null): void
-    {
     }
 }

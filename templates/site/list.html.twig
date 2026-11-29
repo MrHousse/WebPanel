@@ -3,6 +3,14 @@
 
 {% block title %}{{ is_granted('ROLE_ADMIN') ? 'Sites' : 'Mon site' }} - {{ parent() }}{% endblock %}
 
+{# Page qui affiche des mots de passe a usage unique : Turbo ne la garde pas dans son cache de pages
+   (elle ne doit pas revenir avec le bouton Retour, meme apres la deconnexion) #}
+{% block head_meta %}
+    {% if containsSecrets %}
+        <meta name="turbo-cache-control" content="no-cache">
+    {% endif %}
+{% endblock %}
+
 {% block body %}
     {% set isAdmin = is_granted('ROLE_ADMIN') %}
 

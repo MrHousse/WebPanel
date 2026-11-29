@@ -38,7 +38,7 @@
                     <tbody>
                         <tr><th>Système</th><td>AlmaLinux 9</td></tr>
                         <tr><th>Panel</th><td>Symfony 8.1 (back) et Twig (front), PHP 8.4 (dépôt AppStream)</td></tr>
-                        <tr><th>Serveur web</th><td>Apache 2.4 (httpd), port <code>{{ configuration.httpPort }}</code>, PHP via php-fpm</td></tr>
+                        <tr><th>Serveur web</th><td>Apache 2.4 (httpd), port <code>{{ configuration.httpPort }}</code>, PHP via php-fpm (un pool et un utilisateur Unix par site)</td></tr>
                         <tr><th>Base de données</th><td>MariaDB 10.5, écoute uniquement en local (127.0.0.1), encodage utf8mb4</td></tr>
                         <tr><th>FTP</th><td>vsftpd (dépôt AppStream), comptes virtuels, port <code>{{ configuration.ftpPort }}</code> et ports passifs 30000 à 30009</td></tr>
                         <tr><th>Accès au panel</th><td>Vhost par défaut d'Apache : l'adresse IP du serveur, ou tout domaine qui ne correspond à aucun site, affiche le panel</td></tr>
@@ -70,7 +70,7 @@ cd /home/pannel &amp;&amp; git pull &amp;&amp; deploy/install.sh --host &lt;adre
                 <p>Le script accepte aussi un dossier de projet placé ailleurs (<code>install.sh /chemin/du/projet</code>) : il est alors copié dans <code>/home/pannel</code>. Avec une archive ou un dossier, une mise à jour déplace l'ancienne version dans <code>/home/pannel.old-&lt;date&gt;</code>.</p>
 
                 <h3>Dans tous les cas</h3>
-                <p>Options : <code>--http-port</code> (7941 par défaut), <code>--ftp-port</code> (2121 par défaut), <code>--admin NOM</code>. Le script demande l'identifiant et le mot de passe de l'admin s'il n'en existe aucun. Il peut être relancé sans risque : la clé <code>APP_SECRET</code> est conservée, les sites ne sont pas touchés et les mots de passe MariaDB du panel sont régénérés. Journal complet : <code>/var/log/panel-install-&lt;date&gt;.log</code>.</p>
+                <p>Options : <code>--http-port</code> (7941 par défaut), <code>--ftp-port</code> (2121 par défaut), <code>--admin NOM</code>. Le script demande l'identifiant et le mot de passe de l'admin s'il n'en existe aucun. Il peut être relancé sans risque : la clé <code>APP_SECRET</code> est conservée, le contenu des sites (fichiers, bases) n'est pas touché, leur configuration système est resynchronisée (<code>app:sync-sites</code>) et les mots de passe MariaDB du panel sont régénérés. Journal complet : <code>/var/log/panel-install-&lt;date&gt;.log</code>.</p>
                 <p>Les modèles des fichiers de configuration système sont dans <code>deploy/config/</code> : toute modification de la configuration du serveur doit aussi y être reportée, sinon une réinstallation l'effacera.</p>
             </section>
 
@@ -80,8 +80,8 @@ cd /home/pannel &amp;&amp; git pull &amp;&amp; deploy/install.sh --host &lt;adre
 
                 <h3>Création (admin)</h3>
                 <ol>
-                    <li>Dossier <code>{{ configuration.sitesRootDirectory }}/monsite/public</code> avec une page d'accueil par défaut.</li>
-                    <li>Base <code>site_monsite</code> et utilisateur MariaDB <code>site_monsite</code>, avec tous les droits sur sa base.</li>
+                    <li>Environnement système, créé par le helper root : utilisateur Unix <code>s_monsite</code>, dossier <code>{{ configuration.sitesRootDirectory }}/monsite/public</code> avec une page d'accueil par défaut, pool php-fpm <code>site-monsite</code> et lien entre le compte FTP et l'utilisateur Unix.</li>
+                    <li>Base <code>site_monsite</code> et utilisateur MariaDB <code>site_monsite</code>, avec une liste explicite de droits sur sa base (sans EVENT).</li>
                     <li>Vhost <code>{{ configuration.vhostDirectory }}/monsite.conf</code> (domaine et www.domaine), test de la conf puis rechargement d'Apache.</li>
                     <li>Fiche du site et compte panel <code>monsite</code> (rôle utilisateur de site).</li>
                     <li>Compte FTP <code>monsite</code>.</li>
@@ -91,14 +91,15 @@ cd /home/pannel &amp;&amp; git pull &amp;&amp; deploy/install.sh --host &lt;adre
                 <h3>Suspension (admin, avec confirmation)</h3>
                 <ul>
                     <li>Le vhost est remplacé par un vhost qui renvoie la page <code>{{ configuration.suspendedPageDirectory }}/index.html</code> avec le code HTTP 503, pour toutes les adresses du site.</li>
-                    <li>Les droits MariaDB de l'utilisateur sur sa base sont retirés (REVOKE). Les connexions déjà ouvertes gardent leur accès jusqu'à leur fermeture.</li>
+                    <li>Les droits MariaDB de l'utilisateur sont retirés (REVOKE), son compte est verrouillé (ACCOUNT LOCK) et ses connexions déjà ouvertes sont coupées (KILL CONNECTION USER).</li>
                     <li>Le compte FTP est bloqué (un "!" est ajouté devant le hash de son mot de passe).</li>
+                    <li>Tous les processus de l'utilisateur Unix du site sont arrêtés : sessions FTP déjà ouvertes et scripts PHP en cours.</li>
                     <li>Le compte panel ne peut plus se connecter, et une session déjà ouverte est fermée à la requête suivante.</li>
                 </ul>
                 <p>Rien n'est supprimé. La réactivation remet tout en place avec les mêmes mots de passe.</p>
 
                 <h3>Suppression (admin, avec confirmation)</h3>
-                <p>Dans cet ordre : vhost (le site n'est plus servi), base et utilisateur MariaDB, dossier du site (fichiers envoyés en FTP compris), fiche du site et compte panel, compte FTP. Si une étape échoue, la fiche est conservée pour pouvoir relancer la suppression.</p>
+                <p>Dans cet ordre : vhost (le site n'est plus servi), base et utilisateur MariaDB (connexions ouvertes coupées avant), environnement système (processus, pool php-fpm, utilisateur Unix, dossier du site et fichiers envoyés en FTP), fiche du site et compte panel, compte FTP. Si une étape échoue, la fiche est conservée pour pouvoir relancer la suppression.</p>
             </section>
 
             <section id="chemins">
@@ -109,21 +110,29 @@ cd /home/pannel &amp;&amp; git pull &amp;&amp; deploy/install.sh --host &lt;adre
                         <tr><th><code>{{ configuration.projectDirectory }}/.env</code></th><td>Configuration par défaut du panel (sans secret)</td></tr>
                         <tr><th><code>{{ configuration.projectDirectory }}/.env.local</code></th><td>Secrets : clé APP_SECRET et mots de passe MariaDB du panel. Droits 600, à ne jamais versionner</td></tr>
                         <tr><th><code>{{ configuration.projectDirectory }}/deploy/</code></th><td>Scripts d'archive et d'installation, modèles de configuration système</td></tr>
-                        <tr><th><code>{{ configuration.sitesRootDirectory }}/&lt;nom&gt;/public</code></th><td>Racine web de chaque site</td></tr>
+                        <tr><th><code>{{ configuration.sitesRootDirectory }}/&lt;nom&gt;</code></th><td>Dossier de chaque site, racine de son chroot FTP (root:root 755, non modifiable par le site)</td></tr>
+                        <tr><th><code>{{ configuration.sitesRootDirectory }}/&lt;nom&gt;/public</code></th><td>Racine web (s_&lt;nom&gt;:apache 2750 : lisible par Apache, invisible pour les autres sites)</td></tr>
+                        <tr><th><code>{{ configuration.sitesRootDirectory }}/&lt;nom&gt;/tmp</code>, <code>sessions</code>, <code>logs</code></th><td>Fichiers temporaires, sessions PHP et journal des erreurs PHP du site (<code>logs/php-error.log</code>)</td></tr>
                         <tr><th><code>{{ configuration.suspendedPageDirectory }}/index.html</code></th><td>Page affichée par les sites suspendus</td></tr>
                         <tr><th><code>/etc/httpd/conf.d/00-panel.conf</code></th><td>Vhost du panel (vhost par défaut du port {{ configuration.httpPort }}) et en-têtes de sécurité</td></tr>
                         <tr><th><code>/etc/httpd/conf.d/zz-sites.conf</code></th><td>Charge les vhosts des sites</td></tr>
                         <tr><th><code>{{ configuration.vhostDirectory }}/&lt;nom&gt;.conf</code></th><td>Vhost de chaque site, généré par le panel (droits 640, dossier en 2770 root:panel)</td></tr>
                         <tr><th><code>/etc/php-fpm.d/panel.conf</code></th><td>Pool php-fpm du panel (utilisateur <code>panel</code>)</td></tr>
-                        <tr><th><code>/etc/php-fpm.d/www.conf</code></th><td>Pool php-fpm commun des sites (utilisateur <code>apache</code>)</td></tr>
+                        <tr><th><code>/etc/php-fpm.d/site-&lt;nom&gt;.conf</code></th><td>Pool php-fpm de chaque site (utilisateur <code>s_&lt;nom&gt;</code>, socket <code>/run/php-fpm/site-&lt;nom&gt;.sock</code>), écrit par le helper root</td></tr>
+                        <tr><th><code>/usr/local/sbin/panel-site-helper</code></th><td>Helper root appelé par le panel via sudo : utilisateur Unix, dossiers, pool php-fpm et lien FTP de chaque site, arrêt de ses processus</td></tr>
+                        <tr><th><code>/usr/local/share/panel/site-pool.conf</code></th><td>Modèle des pools php-fpm des sites</td></tr>
+                        <tr><th><code>/etc/php.d/99-panel-opcache.ini</code></th><td>Durcissement d'OPcache (vérification des droits, API réservée au panel)</td></tr>
                         <tr><th><code>/etc/systemd/system/php-fpm.service.d/umask.conf</code></th><td>umask 0027 de php-fpm : les fichiers créés par PHP ne sont pas lisibles par les autres utilisateurs</td></tr>
                         <tr><th><code>/etc/my.cnf.d/panel.cnf</code></th><td>Réglages MariaDB (écoute locale, utf8mb4)</td></tr>
                         <tr><th><code>/etc/vsftpd/vsftpd.conf</code></th><td>Configuration FTP (original sauvegardé dans <code>vsftpd.conf.origine</code>)</td></tr>
                         <tr><th><code>/etc/pam.d/vsftpd-virtual</code></th><td>Authentification des comptes FTP virtuels</td></tr>
+                        <tr><th><code>/etc/vsftpd/user_conf/&lt;nom&gt;</code></th><td>Utilisateur Unix de chaque compte FTP (<code>guest_username=s_&lt;nom&gt;</code>), écrit par le helper root</td></tr>
                         <tr><th><code>{{ configuration.ftpUsersDirectory }}/users.db</code></th><td>Comptes FTP (identifiant et hash), régénéré entièrement par le panel</td></tr>
                         <tr><th><code>/etc/vsftpd/ssl/</code></th><td>Certificat auto-signé pour le FTPS</td></tr>
                         <tr><th><code>/etc/sudoers.d/panel</code></th><td>Commandes root autorisées au panel</td></tr>
                         <tr><th><code>/etc/logrotate.d/panel-sites</code></th><td>Rotation des journaux Apache des sites</td></tr>
+                        <tr><th><code>/etc/systemd/system/panel-action-log-purge.*</code></th><td>Purge quotidienne du journal des actions (service et timer systemd)</td></tr>
+                        <tr><th><code>/etc/httpd/conf.modules.d/</code></th><td>Modules <code>mod_status</code>, <code>mod_info</code> et <code>mod_lua</code> désactivés par le panel (originaux sauvegardés en <code>.origine</code>)</td></tr>
                         <tr><th><code>/var/log/httpd/panel-*.log</code></th><td>Journaux Apache du panel</td></tr>
                         <tr><th><code>/var/log/httpd/sites/&lt;nom&gt;-*.log</code></th><td>Journaux Apache de chaque site</td></tr>
                         <tr><th><code>{{ configuration.projectDirectory }}/var/log/php-error.log</code></th><td>Erreurs PHP du panel</td></tr>
@@ -140,14 +149,15 @@ cd /home/pannel &amp;&amp; git pull &amp;&amp; deploy/install.sh --host &lt;adre
                         <tr><th>Compte</th><th>Type</th><th>Droits</th></tr>
                     </thead>
                     <tbody>
-                        <tr><td><code>panel</code></td><td>Utilisateur système</td><td>Exécute le PHP du panel, propriétaire du code, des dossiers des sites et des comptes FTP. Via sudo, peut uniquement lancer <code>apachectl configtest</code> et <code>apachectl graceful</code>. Ecrit dans {{ configuration.vhostDirectory }}.</td></tr>
-                        <tr><td><code>apache</code></td><td>Utilisateur système</td><td>Exécute le PHP des sites (pool www). Ne peut ni lire <code>.env.local</code>, ni modifier les fichiers du panel ou les vhosts.</td></tr>
+                        <tr><td><code>panel</code></td><td>Utilisateur système</td><td>Exécute le PHP du panel (open_basedir limité à ses dossiers), propriétaire du code et des comptes FTP. Ecrit dans {{ configuration.vhostDirectory }}. Via sudo, peut uniquement lancer <code>apachectl configtest</code>, <code>apachectl graceful</code> et le helper des sites. Ne peut pas lire les fichiers des sites.</td></tr>
+                        <tr><td><code>s_&lt;nom&gt;</code></td><td>Utilisateur système</td><td>Un par site : exécute le PHP du site (son pool, open_basedir limité à son dossier) et ses sessions FTP. Ne peut lire ni les autres sites, ni le panel.</td></tr>
+                        <tr><td><code>apache</code></td><td>Utilisateur système</td><td>Processus Apache : lit la racine web des sites (groupe apache) et transmet le PHP aux pools. Aucun code de site ne tourne sous cet utilisateur.</td></tr>
                         <tr><td><code>panel_app</code></td><td>MariaDB</td><td>Tous les droits sur la base <code>panel</code> uniquement. Utilisé par Symfony (DATABASE_URL).</td></tr>
-                        <tr><td><code>panel_provisioner</code></td><td>MariaDB</td><td>Tous les droits sur les bases dont le nom commence par <code>site</code>, et création d'utilisateurs. Aucun accès à la base <code>panel</code>.</td></tr>
-                        <tr><td><code>site_&lt;nom&gt;</code></td><td>MariaDB</td><td>Tous les droits sur sa base <code>site_&lt;nom&gt;</code> uniquement.</td></tr>
+                        <tr><td><code>panel_provisioner</code></td><td>MariaDB</td><td>Tous les droits sur les bases dont le nom commence par <code>site</code>, création d'utilisateurs et coupure de leurs connexions (CONNECTION ADMIN). Aucun accès à la base <code>panel</code>.</td></tr>
+                        <tr><td><code>site_&lt;nom&gt;</code></td><td>MariaDB</td><td>Sur sa base <code>site_&lt;nom&gt;</code> uniquement : lecture, écriture, structure, vues, déclencheurs, procédures. Pas d'EVENT.</td></tr>
                         <tr><td>Admin du panel</td><td>Panel</td><td>Voit tous les sites, crée, suspend, réactive, supprime, gère le FTP, voit les logs et cette documentation.</td></tr>
                         <tr><td><code>&lt;nom&gt;</code></td><td>Panel</td><td>Utilisateur d'un site : voit uniquement la fiche de son site, sans action possible.</td></tr>
-                        <tr><td><code>&lt;nom&gt;</code></td><td>FTP (virtuel)</td><td>Enfermé dans {{ configuration.sitesRootDirectory }}/&lt;nom&gt;. Les fichiers envoyés appartiennent à <code>panel</code>, en 644 (lisibles par Apache).</td></tr>
+                        <tr><td><code>&lt;nom&gt;</code></td><td>FTP (virtuel)</td><td>Enfermé dans {{ configuration.sitesRootDirectory }}/&lt;nom&gt;, agit en tant que <code>s_&lt;nom&gt;</code>. Les fichiers envoyés appartiennent à <code>s_&lt;nom&gt;</code>, groupe apache, en 640.</td></tr>
                     </tbody>
                 </table>
             </section>
@@ -158,7 +168,9 @@ cd /home/pannel &amp;&amp; git pull &amp;&amp; deploy/install.sh --host &lt;adre
                     <li>Le port d'écoute est défini par <code>Listen</code> dans <code>/etc/httpd/conf/httpd.conf</code>. S'il change, il faut aussi changer le port du vhost du panel (<code>00-panel.conf</code>) et <code>APACHE_HTTP_PORT</code> dans <code>.env.local</code> (utilisé pour les nouveaux vhosts, les liens et la vérification des sites). Les vhosts déjà générés ne sont pas réécrits automatiquement.</li>
                     <li>Avant chaque rechargement, le panel teste la conf (<code>apachectl configtest</code>). Si le test échoue, le fichier qu'il venait d'écrire est retiré ou l'ancien est remis, et Apache n'est pas rechargé.</li>
                     <li>Les modèles des vhosts sont dans <code>templates/apache/</code> : <code>vhost.conf.twig</code> (site actif) et <code>vhost_suspended.conf.twig</code> (site suspendu).</li>
-                    <li>Les sites autorisent les fichiers <code>.htaccess</code> (AllowOverride All) et n'affichent pas la liste des fichiers d'un dossier.</li>
+                    <li>Chaque site envoie son PHP à son propre pool php-fpm (<code>/run/php-fpm/site-&lt;nom&gt;.sock</code>), sous son propre utilisateur Unix, limité à 5 processus.</li>
+                    <li>Les fichiers <code>.htaccess</code> des sites acceptent une liste restreinte de directives : authentification, index, restrictions d'accès, réécriture d'URL, redirections, pages d'erreur, en-têtes et cache. <code>SetHandler</code>, <code>AddHandler</code> et <code>Action</code> sont refusés (erreur 500) ; <code>Options</code> est limité à <code>Indexes</code>, <code>MultiViews</code> et <code>SymLinksIfOwnerMatch</code> (un <code>Options +FollowSymLinks</code> donne une erreur 500 : le remplacer par <code>+SymLinksIfOwnerMatch</code>). Les sites n'affichent pas la liste des fichiers d'un dossier.</li>
+                    <li><code>mod_status</code>, <code>mod_info</code> et <code>mod_lua</code> sont désactivés : un <code>.htaccess</code> peut choisir un handler avec <code>RewriteRule [H=...]</code>, ces modules permettraient de lire l'état de tous les sites ou d'exécuter du code sous l'utilisateur apache.</li>
                 </ul>
             </section>
 
@@ -178,6 +190,8 @@ cd /home/pannel &amp;&amp; git pull &amp;&amp; deploy/install.sh --host &lt;adre
                     <li>Ports passifs 30000 à 30009 : ils doivent être accessibles depuis l'extérieur, comme le port FTP.</li>
                     <li>FTPS (FTP explicite sur TLS) disponible mais pas obligatoire, avec un certificat auto-signé.</li>
                     <li>Les comptes ne sont pas des utilisateurs Linux. Le hash de chaque mot de passe (crypt SHA-512) est stocké dans la fiche du site ; le fichier <code>users.db</code> est régénéré entièrement à chaque création, suspension, réactivation, suppression ou changement de mot de passe.</li>
+                    <li>Chaque compte agit en tant que l'utilisateur Unix de son site, grâce au fichier <code>/etc/vsftpd/user_conf/&lt;nom&gt;</code> écrit par le helper root. Un compte sans ce fichier retombe sur l'utilisateur <code>ftp</code>, qui ne peut rien lire ni écrire dans les sites.</li>
+                    <li>La racine du chroot appartient à root : les fichiers sont envoyés dans <code>public/</code>.</li>
                     <li>Les sites créés avant l'ajout du FTP n'ont pas de compte : action "Créer le compte FTP" dans le menu Plus de la liste.</li>
                 </ul>
             </section>
@@ -197,12 +211,14 @@ cd /home/pannel &amp;&amp; git pull &amp;&amp; deploy/install.sh --host &lt;adre
                 <ul>
                     <li><strong>Requêtes SQL</strong> : Doctrine prépare toutes les requêtes du panel. Pour la gestion des bases des sites, MariaDB refuse les paramètres dans CREATE, GRANT, REVOKE et DROP : les noms passent une liste blanche puis sont échappés, et le mot de passe n'est jamais inséré (seulement son hash, calculé par une requête préparée).</li>
                     <li><strong>Formulaires</strong> : validation stricte (lettres, chiffres, points, tirets), jeton anti-falsification (CSRF) sur tous les formulaires, affichage échappé par Twig (pas d'injection de HTML ou de JavaScript). Le panel ne lit jamais de XML.</li>
-                    <li><strong>Connexion</strong> : mots de passe hachés, blocage temporaire après 5 essais ratés par minute.</li>
-                    <li><strong>Journal</strong> : chaque connexion (réussie ou refusée), déconnexion, création, suspension, réactivation, suppression et changement de mot de passe FTP est enregistré avec la date, le compte, le site, le résultat, le détail de l'erreur éventuelle et l'adresse IP. Visible par l'admin dans le menu Logs (500 dernières actions). Les mots de passe ne sont jamais journalisés.</li>
+                    <li><strong>Connexion</strong> : mots de passe hachés, blocage temporaire après 5 essais ratés par minute. Le refus d'un compte de site suspendu n'est donné qu'après vérification du mot de passe. Déconnexion uniquement par formulaire POST avec jeton anti-falsification.</li>
+                    <li><strong>Mots de passe affichés</strong> : la page qui affiche des mots de passe à usage unique est envoyée avec <code>Cache-Control: no-store</code> et exclue du cache de Turbo ; la déconnexion vide le cache de Turbo.</li>
+                    <li><strong>Journal</strong> : chaque connexion (réussie ou refusée), déconnexion, création, suspension, réactivation, suppression et changement de mot de passe FTP est enregistré avec la date, le compte, le site, le résultat, le détail de l'erreur éventuelle et l'adresse IP. Les essais bloqués par la limite de tentatives sont regroupés (une ligne par identifiant et par IP et par minute). Visible par l'admin dans le menu Logs (50 lignes par page), conservé {{ configuration.actionLogRetentionDays }} jours (purge chaque nuit). Les mots de passe ne sont jamais journalisés.</li>
                     <li><strong>Actions critiques</strong> : suppression, suspension et changement de mot de passe FTP demandent une confirmation dans le navigateur avant l'envoi de la requête.</li>
+                    <li><strong>Isolation des sites</strong> : un utilisateur Unix, un pool php-fpm et un open_basedir par site ; le pool du panel a son propre open_basedir et n'exécute que des fichiers .php ; OPcache vérifie les droits avant de servir un script en cache et seul le panel peut appeler son API.</li>
                     <li><strong>Droits sur les fichiers</strong> : vhosts, code du panel et dossier <code>var/</code> ne sont modifiables que par <code>panel</code> (aucun fichier modifiable par tous), umask 0027 pour php-fpm.</li>
                     <li><strong>En-têtes HTTP</strong> du panel : pas d'affichage dans une iframe, formulaires envoyés uniquement vers le panel, pas de détection automatique du type des fichiers.</li>
-                    <li><strong>A savoir</strong> : le panel et le FTP sont en clair (pas de HTTPS ni de FTPS obligatoire). Le PHP de tous les sites tourne dans le même pool, sous l'utilisateur <code>apache</code> : un site peut lire les fichiers d'un autre, et peut joindre le socket php-fpm du panel. Un pool et un utilisateur système par site sont nécessaires pour isoler complètement les sites (voir Evolutions prévues).</li>
+                    <li><strong>A savoir</strong> : le panel et le FTP sont en clair (pas de HTTPS ni de FTPS obligatoire). L'utilisateur <code>panel</code> écrit les vhosts que root charge : une faille du panel donnerait la main sur le serveur.</li>
                 </ul>
             </section>
 
@@ -210,6 +226,8 @@ cd /home/pannel &amp;&amp; git pull &amp;&amp; deploy/install.sh --host &lt;adre
                 <h2>11. Commandes utiles</h2>
                 <p>Depuis <code>{{ configuration.projectDirectory }}</code> :</p>
                 <pre class="doc-code">sudo -u panel php bin/console app:create-admin &lt;identifiant&gt;   # créer un admin ou changer son mot de passe
+sudo -u panel php bin/console app:sync-sites                   # resynchroniser la configuration système de tous les sites
+sudo -u panel php bin/console app:purge-action-logs            # purger le journal des actions (fait chaque nuit)
 sudo -u panel php bin/console cache:clear                      # vider le cache du panel
 sudo -u panel php bin/console asset-map:compile                # en prod : recompiler CSS et JS après chaque modification de assets/
 sudo -u panel php bin/console doctrine:migrations:migrate      # appliquer les migrations de la base panel
@@ -233,14 +251,17 @@ systemctl status httpd php-fpm vsftpd mariadb     # état des services</pre>
                         <tr><th><code>src/Service/ActionLogger.php</code></th><td>Ecriture du journal des actions (table action_log)</td></tr>
                         <tr><th><code>src/EventSubscriber/AuthenticationLogSubscriber.php</code></th><td>Journalisation des connexions, refus et déconnexions</td></tr>
                         <tr><th><code>src/Service/SiteManager.php</code></th><td>Enchaîne les étapes de chaque action et annule en cas d'échec</td></tr>
-                        <tr><th><code>src/Service/SiteFilesManager.php</code></th><td>Dossiers des sites</td></tr>
+                        <tr><th><code>src/Service/SiteSystemManager.php</code></th><td>Appels au helper root (utilisateur Unix, dossiers, pool php-fpm, lien FTP, processus)</td></tr>
+                        <tr><th><code>src/Service/SiteFilesManager.php</code></th><td>Chemins des dossiers des sites et page d'accueil par défaut</td></tr>
                         <tr><th><code>src/Service/SiteDatabaseManager.php</code></th><td>Bases et utilisateurs MariaDB des sites</td></tr>
                         <tr><th><code>src/Service/ApacheVhostManager.php</code></th><td>Vhosts et rechargement d'Apache</td></tr>
                         <tr><th><code>src/Service/FtpAccountManager.php</code></th><td>Comptes FTP</td></tr>
                         <tr><th><code>src/Service/SiteHealthChecker.php</code></th><td>Vérification des sites (colonne Etat)</td></tr>
                         <tr><th><code>src/Security/SiteUserChecker.php</code></th><td>Refus de connexion des comptes de sites suspendus</td></tr>
                         <tr><th><code>src/EventSubscriber/SuspendedSiteLogoutSubscriber.php</code></th><td>Déconnexion des sessions ouvertes d'un site suspendu</td></tr>
-                        <tr><th><code>src/Command/CreateAdminCommand.php</code></th><td>Commande app:create-admin</td></tr>
+                        <tr><th><code>src/Command/</code></th><td>Commandes app:create-admin, app:sync-sites et app:purge-action-logs</td></tr>
+                        <tr><th><code>deploy/config/sbin/panel-site-helper</code></th><td>Helper root (installé dans /usr/local/sbin)</td></tr>
+                        <tr><th><code>tests/</code></th><td>Tests PHPUnit, sur une base SQLite jetable : <code>sudo -u panel php bin/phpunit</code></td></tr>
                         <tr><th><code>src/Entity/</code></th><td>Site, User et ActionLog</td></tr>
                         <tr><th><code>templates/</code></th><td>Pages Twig ; <code>_macros.html.twig</code> (ligne d'accès avec bouton Copier), <code>_flash_messages.html.twig</code>, <code>site/_status.html.twig</code> (pastille d'état)</td></tr>
                         <tr><th><code>assets/styles/app.css</code></th><td>Styles du panel (couleurs en variables, mode sombre automatique)</td></tr>
@@ -259,6 +280,12 @@ systemctl status httpd php-fpm vsftpd mariadb     # état des services</pre>
                     <dd>Cliquer sur la pastille rouge pour voir le code et le début de la réponse, puis regarder <code>/var/log/httpd/sites/&lt;nom&gt;-error.log</code>.</dd>
                     <dt>Le FTP refuse la connexion</dt>
                     <dd>Vérifier que le site n'est pas suspendu et qu'il a un compte FTP (colonne FTP). Sinon générer un nouveau mot de passe FTP. Vérifier aussi <code>systemctl status vsftpd</code> et que le port FTP n'est pas déjà utilisé par un autre service.</dd>
+                    <dt>Un site affiche une erreur 500 depuis la migration</dt>
+                    <dd>Son <code>.htaccess</code> contient une directive refusée (voir section Apache et PHP) : le message exact est dans <code>/var/log/httpd/sites/&lt;nom&gt;-error.log</code> ("not allowed here").</dd>
+                    <dt>Le FTP se connecte mais ne peut rien lire ni envoyer</dt>
+                    <dd>Le fichier <code>/etc/vsftpd/user_conf/&lt;nom&gt;</code> manque : le compte retombe sur l'utilisateur <code>ftp</code>. Lancer <code>app:sync-sites</code>.</dd>
+                    <dt>Un site affiche "Service Unavailable" ou une erreur 503 sur ses pages PHP</dt>
+                    <dd>Son pool php-fpm manque ou n'a pas démarré : vérifier <code>/etc/php-fpm.d/site-&lt;nom&gt;.conf</code> et <code>php-fpm -t</code>, puis lancer <code>app:sync-sites</code>.</dd>
                     <dt>Le FTP se connecte mais la liste des fichiers ne s'affiche pas</dt>
                     <dd>Les ports passifs 30000 à 30009 ne sont pas accessibles depuis le client, ou <code>pasv_address</code> ne correspond pas à l'adresse du serveur vue par le client.</dd>
                     <dt>"Les comptes FTP n'ont pas été mis à jour"</dt>
@@ -275,11 +302,11 @@ systemctl status httpd php-fpm vsftpd mariadb     # état des services</pre>
             <section id="evolutions">
                 <h2>14. Evolutions prévues</h2>
                 <ul>
-                    <li>Un utilisateur système et un pool php-fpm par site (isolation complète des sites, puis choix de la version de PHP par site).</li>
+                    <li>Choix de la version de PHP par site (chaque site a déjà son propre pool php-fpm).</li>
+                    <li>Vhosts écrits par le helper root plutôt que par l'utilisateur <code>panel</code>.</li>
                     <li>HTTPS automatique avec Let's Encrypt (panel et sites).</li>
                     <li>FTPS obligatoire ou SFTP.</li>
                     <li>Affichage de l'espace disque utilisé (fichiers et base de données).</li>
-                    <li>Mise sous git du code du panel.</li>
                 </ul>
             </section>
         </div>

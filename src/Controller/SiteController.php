@@ -13,6 +13,7 @@ use App\Service\SiteManager;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\Session\FlashBagAwareSessionInterface;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\CurrentUser;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
@@ -33,11 +34,17 @@ class SiteController extends AbstractController
     }
 
     /**
+     * Messages flash qui contiennent des mots de passe a usage unique (affiches une seule fois dans la liste).
+     */
+    private const array SECRET_FLASH_TYPES = ['site_access', 'ftp_access'];
+
+    /**
      * Liste les sites : tous les sites pour l'admin, uniquement son site pour l'utilisateur d'un site.
      * Chaque site actif est verifie a l'affichage (requete HTTP, fonctionne si code 200).
+     * Quand la page affiche des mots de passe, ni le navigateur ni Turbo ne doivent la garder en cache.
      */
     #[Route('/sites', name: 'site_list', methods: ['GET'])]
-    public function list(SiteRepository $siteRepository, SiteHealthChecker $siteHealthChecker, #[CurrentUser] User $currentUser): Response
+    public function list(Request $request, SiteRepository $siteRepository, SiteHealthChecker $siteHealthChecker, #[CurrentUser] User $currentUser): Response
     {
         // Si l'utilisateur est l'admin, il voit tous les sites, sinon seulement le sien
         if ($currentUser->isAdmin()) {
@@ -46,10 +53,20 @@ class SiteController extends AbstractController
             $sites = null === $currentUser->getSite() ? [] : [$currentUser->getSite()];
         }
 
-        return $this->render('site/list.html.twig', [
+        $containsSecrets = $this->hasSecretFlashMessages($request);
+
+        $response = $this->render('site/list.html.twig', [
             'sites' => $sites,
             'siteHealthResults' => $siteHealthChecker->checkSites($sites),
+            'containsSecrets' => $containsSecrets,
         ]);
+
+        // Si la page affiche des mots de passe, elle n'est jamais stockee (cache HTTP, historique du navigateur)
+        if ($containsSecrets) {
+            $response->headers->set('Cache-Control', 'no-store, private');
+        }
+
+        return $response;
     }
 
     /**
@@ -182,6 +199,34 @@ class SiteController extends AbstractController
         }
 
         return $this->redirectToRoute('site_list', status: Response::HTTP_SEE_OTHER);
+    }
+
+    /**
+     * Indique si la requete va afficher un message flash qui contient un mot de passe (sans consommer le message).
+     */
+    private function hasSecretFlashMessages(Request $request): bool
+    {
+        // Sans session ouverte, il ne peut pas y avoir de message flash
+        if (!$request->hasSession()) {
+            return false;
+        }
+
+        $session = $request->getSession();
+
+        // Seule une session Symfony complete a des messages flash
+        if (!$session instanceof FlashBagAwareSessionInterface) {
+            return false;
+        }
+
+        // Un seul type de message secret suffit
+        foreach (self::SECRET_FLASH_TYPES as $secretFlashType) {
+            // Si un message de ce type attend d'etre affiche, la page contiendra un mot de passe
+            if ($session->getFlashBag()->has($secretFlashType)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

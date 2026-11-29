@@ -1,2 +1,4 @@
+# Verrous du panel (ex : regeneration des comptes FTP) : fichiers dans var/lock du projet,
+# lisibles et modifiables seulement par l'utilisateur panel
 framework:
-    lock: '%env(LOCK_DSN)%'
+    lock: 'flock://%kernel.project_dir%/var/lock'

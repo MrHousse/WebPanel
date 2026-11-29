@@ -13,7 +13,8 @@ use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
 
 /**
  * Enchaine toutes les etapes de creation, suspension, reactivation et suppression d'un site :
- * dossier, base de donnees, vhost Apache, compte FTP, utilisateur du panel et enregistrement.
+ * environnement systeme (utilisateur Unix, dossiers, pool php-fpm), base de donnees, vhost Apache,
+ * compte FTP, utilisateur du panel et enregistrement.
  */
 class SiteManager
 {
@@ -22,6 +23,7 @@ class SiteManager
      */
     public function __construct(
         private readonly SiteFilesManager $siteFilesManager,
+        private readonly SiteSystemManager $siteSystemManager,
         private readonly SiteDatabaseManager $siteDatabaseManager,
         private readonly ApacheVhostManager $apacheVhostManager,
         private readonly FtpAccountManager $ftpAccountManager,
@@ -52,10 +54,11 @@ class SiteManager
         $ftpPassword = $this->passwordGenerator->generatePassword(16);
         $site->setFtpPasswordHash($this->ftpAccountManager->hashFtpPassword($ftpPassword));
 
-        // Etape 1 : dossier du site (rien a annuler si elle echoue)
-        $this->siteFilesManager->createSiteDirectory($site);
+        // Etape 1 : environnement systeme du site, utilisateur Unix, dossiers, pool php-fpm et lien FTP
+        // (rien a annuler si elle echoue : le helper retire lui-meme ce qu'il a commence a creer)
+        $this->siteSystemManager->createSiteEnvironment($site, $this->siteFilesManager->buildWelcomePage($site));
 
-        // Etape 2 : base de donnees, en cas d'echec on supprime le dossier cree a l'etape 1
+        // Etape 2 : base de donnees, en cas d'echec on supprime l'environnement systeme cree a l'etape 1
         // (createDatabase a deja retire ce qu'elle avait commence a creer)
         try {
             $this->siteDatabaseManager->createDatabase($site, $databasePassword);
@@ -64,7 +67,7 @@ class SiteManager
             throw $exception;
         }
 
-        // Etape 3 : vhost Apache, en cas d'echec on supprime la base et le dossier
+        // Etape 3 : vhost Apache, en cas d'echec on supprime la base et l'environnement systeme
         // (createVhost a deja retire son fichier si la conf Apache etait invalide)
         try {
             $this->apacheVhostManager->createVhost($site);
@@ -104,14 +107,16 @@ class SiteManager
 
     /**
      * Suspend un site sans rien supprimer : vhost remplace par la page "site suspendu",
-     * droits MariaDB retires, compte FTP bloque, et connexion au panel refusee (voir SiteUserChecker).
+     * droits MariaDB retires (compte verrouille, connexions coupees), compte FTP bloque, processus du site arretes
+     * (sessions FTP ouvertes, scripts PHP en cours), et connexion au panel refusee (voir SiteUserChecker).
      * Si une etape echoue avant l'enregistrement, les etapes deja faites sont annulees et le site reste actif.
      */
     public function suspendSite(Site $site): void
     {
-        // Si le site est deja suspendu, on resynchronise seulement les comptes FTP (utile si un essai precedent a echoue a cette etape)
+        // Si le site est deja suspendu, on refait seulement les dernieres etapes (utile si un essai precedent a echoue a ce niveau)
         if ($site->isSuspended()) {
             $this->updateFtpAccountsAfterSave('la suspension');
+            $this->stopSiteProcessesAfterSuspension($site);
 
             return;
         }
@@ -144,8 +149,11 @@ class SiteManager
             throw new SiteProvisioningException(sprintf('Impossible d\'enregistrer la suspension : %s', $exception->getMessage()), 0, $exception);
         }
 
-        // Etape 4 : blocage du compte FTP
+        // Etape 4 : blocage du compte FTP (plus de nouvelle connexion)
         $this->updateFtpAccountsAfterSave('la suspension');
+
+        // Etape 5 : arret des sessions FTP deja ouvertes et des scripts PHP en cours
+        $this->stopSiteProcessesAfterSuspension($site);
     }
 
     /**
@@ -209,7 +217,8 @@ class SiteManager
     }
 
     /**
-     * Supprime un site complet : vhost Apache, base de donnees, utilisateur MariaDB, fichiers, sa fiche dans le panel
+     * Supprime un site complet : vhost Apache, base de donnees, utilisateur MariaDB, environnement systeme
+     * (processus, pool php-fpm, utilisateur Unix, fichiers), sa fiche dans le panel
      * (son utilisateur du panel est supprime en meme temps, voir Site::$user), puis son compte FTP.
      *
      * Le vhost est retire en premier pour que le site ne soit plus servi pendant la suppression.
@@ -219,12 +228,46 @@ class SiteManager
     {
         $this->apacheVhostManager->deleteVhost($site);
         $this->siteDatabaseManager->deleteDatabase($site);
-        $this->siteFilesManager->deleteSiteDirectory($site);
+        $this->siteSystemManager->deleteSiteEnvironment($site);
 
         $this->entityManager->remove($site);
         $this->entityManager->flush();
 
         $this->updateFtpAccountsAfterSave('la suppression');
+    }
+
+    /**
+     * Remet la configuration systeme d'un site existant a l'etat attendu par cette version du panel :
+     * environnement systeme (utilisateur Unix, pool php-fpm, lien FTP), vhost Apache et droits MariaDB.
+     * Le contenu du site n'est pas touche. Les comptes FTP sont regeneres a part (voir rebuildFtpAccounts).
+     */
+    public function synchronizeSite(Site $site): void
+    {
+        $this->siteSystemManager->ensureSiteEnvironment($site);
+        $this->apacheVhostManager->synchronizeVhost($site);
+        $this->siteDatabaseManager->synchronizeDatabasePrivileges($site);
+    }
+
+    /**
+     * Regenere les comptes FTP de tous les sites enregistres.
+     */
+    public function rebuildFtpAccounts(): void
+    {
+        $this->ftpAccountManager->rebuildFtpAccounts($this->siteRepository->findAll());
+    }
+
+    /**
+     * Arrete les processus d'un site qui vient d'etre suspendu.
+     * En cas d'echec, la suspension reste faite et le message indique ce qui manque.
+     */
+    private function stopSiteProcessesAfterSuspension(Site $site): void
+    {
+        // Arret des processus, un echec est remonte avec un message qui precise ce qui manque
+        try {
+            $this->siteSystemManager->stopSiteProcesses($site);
+        } catch (SiteProvisioningException $exception) {
+            throw new SiteProvisioningException(sprintf('Site suspendu, mais ses sessions FTP et scripts PHP en cours n\'ont pas été arrêtés, relance la suspension : %s', $exception->getMessage()), 0, $exception);
+        }
     }
 
     /**
@@ -281,11 +324,11 @@ class SiteManager
             }
         }
 
-        // Tentative de suppression du dossier, un echec est seulement journalise
+        // Tentative de suppression de l'environnement systeme, un echec est seulement journalise
         try {
-            $this->siteFilesManager->deleteSiteDirectory($site);
+            $this->siteSystemManager->deleteSiteEnvironment($site);
         } catch (SiteProvisioningException $exception) {
-            $this->logger->error('Annulation de creation : dossier non supprime', ['site' => $site->getName(), 'erreur' => $exception->getMessage()]);
+            $this->logger->error('Annulation de creation : environnement systeme non supprime', ['site' => $site->getName(), 'erreur' => $exception->getMessage()]);
         }
     }
 }

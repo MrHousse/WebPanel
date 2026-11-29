@@ -1,0 +1,13 @@
+# Purge du journal des actions du panel (lignes plus anciennes que ACTION_LOG_RETENTION_DAYS jours)
+# Installe dans /etc/systemd/system/ par deploy/install.sh, lance chaque nuit par panel-action-log-purge.timer
+[Unit]
+Description=Purge du journal des actions du panel d'hebergement
+After=mariadb.service
+
+[Service]
+Type=oneshot
+User=panel
+Group=panel
+WorkingDirectory=__INSTALL_DIR__
+Environment=APP_ENV=prod
+ExecStart=/usr/bin/php __INSTALL_DIR__/bin/console app:purge-action-logs --no-interaction

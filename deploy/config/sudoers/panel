@@ -1,2 +1,4 @@
-# Le panel peut uniquement tester la conf Apache et la recharger sans couper les connexions
-panel ALL=(root) NOPASSWD: /usr/sbin/apachectl configtest, /usr/sbin/apachectl graceful
+# Le panel peut uniquement :
+# - tester la conf Apache et la recharger sans couper les connexions ;
+# - appeler le helper des sites, qui verifie lui-meme chaque argument (commande et nom de site en liste blanche).
+panel ALL=(root) NOPASSWD: /usr/sbin/apachectl configtest, /usr/sbin/apachectl graceful, /usr/local/sbin/panel-site-helper

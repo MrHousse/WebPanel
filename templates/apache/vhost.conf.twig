@@ -7,14 +7,27 @@
     DocumentRoot {{ publicDirectory }}
 
     <Directory {{ publicDirectory }}>
-        Options -Indexes +FollowSymLinks
-        AllowOverride All
+        # Pas de liste des fichiers ; un lien symbolique n'est suivi que s'il appartient au meme utilisateur que sa cible
+        Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
+
+        # Directives autorisees dans les .htaccess du site : authentification, index, restrictions d'acces,
+        # reecriture d'URL, redirections, pages d'erreur, en-tetes et cache.
+        # FileInfo est exclu : un .htaccess ne peut pas changer le handler (SetHandler, AddHandler, Action),
+        # donc ne peut pas envoyer ses scripts vers le pool du panel ou d'un autre site.
+        # Options est limite a Indexes, MultiViews et SymLinksIfOwnerMatch (pas de FollowSymLinks, qui permettrait
+        # de lire un autre site par un lien symbolique, ni ExecCGI ou Includes, qui executeraient du code sous apache).
+        AllowOverride AuthConfig Indexes Limit Options=Indexes,MultiViews,SymLinksIfOwnerMatch
+        AllowOverrideList RewriteEngine RewriteBase RewriteCond RewriteRule Redirect RedirectMatch RedirectPermanent RedirectTemp ErrorDocument Header ExpiresActive ExpiresByType ExpiresDefault
+
         Require all granted
     </Directory>
 
-    # PHP des sites : pool php-fpm commun "www" (utilisateur apache)
+    # Une RewriteRule [E=...] ne peut pas transmettre de reglage PHP au pool (variables lues par php-fpm)
+    UnsetEnv PHP_VALUE PHP_ADMIN_VALUE
+
+    # PHP du site : son propre pool php-fpm, sous son propre utilisateur Unix ({{ site.systemUser }})
     <FilesMatch \.(php|phar)$>
-        SetHandler "proxy:unix:/run/php-fpm/www.sock|fcgi://localhost"
+        SetHandler "proxy:unix:{{ site.phpFpmSocketPath }}|fcgi://site-{{ site.name }}"
     </FilesMatch>
 
     ErrorLog /var/log/httpd/sites/{{ site.name }}-error.log

@@ -22,6 +22,12 @@ class Site
      */
     public const string DATABASE_PREFIX = 'site_';
 
+    /**
+     * Prefixe des utilisateurs Unix des sites (s_<nom>, 32 caracteres maximum pour Linux).
+     * Doit correspondre a SITE_USER_PREFIX dans deploy/config/sbin/panel-site-helper.
+     */
+    public const string SYSTEM_USER_PREFIX = 's_';
+
     #[ORM\Id]
     #[ORM\GeneratedValue]
     #[ORM\Column]
@@ -230,5 +236,21 @@ class Site
     public function getDatabaseUser(): string
     {
         return self::DATABASE_PREFIX.$this->name;
+    }
+
+    /**
+     * Retourne l'utilisateur Unix du site (ex : s_monsite), sous lequel tournent son PHP et son compte FTP.
+     */
+    public function getSystemUser(): string
+    {
+        return self::SYSTEM_USER_PREFIX.$this->name;
+    }
+
+    /**
+     * Retourne le socket du pool php-fpm du site (ex : /run/php-fpm/site-monsite.sock), cree par le helper root.
+     */
+    public function getPhpFpmSocketPath(): string
+    {
+        return '/run/php-fpm/site-'.$this->name.'.sock';
     }
 }

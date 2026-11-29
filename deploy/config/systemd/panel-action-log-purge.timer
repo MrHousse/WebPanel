@@ -1,0 +1,11 @@
+# Lance la purge du journal des actions du panel chaque nuit (voir panel-action-log-purge.service)
+[Unit]
+Description=Purge quotidienne du journal des actions du panel d'hebergement
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -5,6 +5,8 @@
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="color-scheme" content="light dark">
         <title>{% block title %}Panel d'hébergement{% endblock %}</title>
+        {# Balises meta propres a une page (ex : pas de cache Turbo pour une page qui affiche des mots de passe) #}
+        {% block head_meta %}{% endblock %}
         {% block stylesheets %}
         {% endblock %}
 
@@ -40,7 +42,13 @@
                         <div class="user-menu">
                             <span class="user-name">{{ app.user.userIdentifier }}</span>
                             <span class="badge {{ is_granted('ROLE_ADMIN') ? 'badge-primary' : '' }}">{{ is_granted('ROLE_ADMIN') ? 'Admin' : 'Site' }}</span>
-                            <a class="button button-ghost button-small" href="{{ path('logout') }}">Se déconnecter</a>
+                            {# Deconnexion en POST avec jeton anti-falsification ; data-turbo="false" : vraie navigation,
+                               le cache de Turbo (pages deja vues, mots de passe affiches) est vide ;
+                               data-turbo-prefetch="false" : jamais prechargee au survol #}
+                            <form class="logout-form" method="post" action="{{ path('logout') }}" data-turbo="false" data-turbo-prefetch="false">
+                                <input type="hidden" name="_csrf_token" value="{{ csrf_token('logout') }}" data-controller="csrf-protection">
+                                <button type="submit" class="button button-ghost button-small">Se déconnecter</button>
+                            </form>
                         </div>
                     {% endif %}
                 </div>
