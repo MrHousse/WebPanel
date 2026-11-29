@@ -1,0 +1,20 @@
+{#
+    Etat d'un site : suspendu, fonctionne (reponse HTTP 200) ou erreur (detail au clic).
+    Variables attendues : site, siteHealthResult (resultat de la verification, ou null)
+#}
+{% if site.suspended %}
+    <span class="status status-suspended"><span class="status-dot" aria-hidden="true"></span>Suspendu</span>
+{% elseif siteHealthResult and siteHealthResult.working %}
+    <span class="status status-working" title="Le site répond en HTTP 200"><span class="status-dot" aria-hidden="true"></span>Fonctionne</span>
+{% else %}
+    {# Le controleur Stimulus "alert" affiche le retour de la requete dans la fenetre du panel #}
+    <button type="button"
+            class="status status-error status-button"
+            title="Voir le retour de la requête"
+            data-controller="alert"
+            data-alert-title-value="{{ site.domain }} ne répond pas"
+            data-alert-message-value="Le site ne répond pas en HTTP 200.&#10;&#10;{{ siteHealthResult ? siteHealthResult.details : 'Aucun résultat de vérification.' }}"
+            data-action="alert#showMessage">
+        <span class="status-dot" aria-hidden="true"></span>Erreur
+    </button>
+{% endif %}

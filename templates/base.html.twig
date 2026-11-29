@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="fr">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="color-scheme" content="light dark">
+        <title>{% block title %}Panel d'hébergement{% endblock %}</title>
+        {% block stylesheets %}
+        {% endblock %}
+
+        {% block javascripts %}
+            {% block importmap %}{{ importmap('app') }}{% endblock %}
+        {% endblock %}
+    </head>
+    <body>
+        {# Bloc "page" : mise en page complete (barre du haut + contenu), remplacee par la page de connexion #}
+        {% block page %}
+            <header class="topbar">
+                <div class="topbar-inner">
+                    <a class="brand" href="{{ path('site_list') }}">
+                        <span class="brand-mark" aria-hidden="true">P</span>
+                        <span>Panel d'hébergement</span>
+                    </a>
+
+                    {# Navigation et compte connecte, uniquement si un utilisateur est connecte #}
+                    {% if app.user %}
+                        {% set currentRoute = app.current_route ?? '' %}
+                        <nav class="nav" aria-label="Navigation principale">
+                            {# Le lien de la page en cours est marque avec aria-current (souligne en couleur) #}
+                            <a class="nav-link" href="{{ path('site_list') }}" {% if currentRoute starts with 'site_' or currentRoute == 'home' %}aria-current="page"{% endif %}>
+                                {{ is_granted('ROLE_ADMIN') ? 'Sites' : 'Mon site' }}
+                            </a>
+                            {# Les logs et la documentation technique ne sont proposes qu'a l'admin #}
+                            {% if is_granted('ROLE_ADMIN') %}
+                                <a class="nav-link" href="{{ path('admin_logs') }}" {% if currentRoute == 'admin_logs' %}aria-current="page"{% endif %}>Logs</a>
+                                <a class="nav-link" href="{{ path('admin_documentation') }}" {% if currentRoute == 'admin_documentation' %}aria-current="page"{% endif %}>Documentation</a>
+                            {% endif %}
+                        </nav>
+
+                        <div class="user-menu">
+                            <span class="user-name">{{ app.user.userIdentifier }}</span>
+                            <span class="badge {{ is_granted('ROLE_ADMIN') ? 'badge-primary' : '' }}">{{ is_granted('ROLE_ADMIN') ? 'Admin' : 'Site' }}</span>
+                            <a class="button button-ghost button-small" href="{{ path('logout') }}">Se déconnecter</a>
+                        </div>
+                    {% endif %}
+                </div>
+            </header>
+
+            <main class="content">
+                {{ include('_flash_messages.html.twig') }}
+
+                {% block body %}{% endblock %}
+            </main>
+        {% endblock %}
+
+        {# Fenetre de dialogue commune (confirmations et messages), pilotee par assets/lib/dialog.js #}
+        <dialog id="app-dialog" class="dialog" aria-labelledby="app-dialog-title">
+            <form method="dialog" class="dialog-content">
+                <h2 id="app-dialog-title" class="dialog-title" data-dialog-title></h2>
+                <p class="dialog-message" data-dialog-message></p>
+                <div class="dialog-actions">
+                    <button type="submit" value="cancel" class="button" data-dialog-cancel>Annuler</button>
+                    <button type="submit" value="confirm" class="button button-primary" data-dialog-confirm>Confirmer</button>
+                </div>
+            </form>
+        </dialog>
+    </body>
+</html>

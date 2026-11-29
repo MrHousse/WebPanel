@@ -1,0 +1,36 @@
+{% extends 'base.html.twig' %}
+
+{% block title %}Créer un site - {{ parent() }}{% endblock %}
+
+{% block body %}
+    <div class="page-header">
+        <div>
+            <a class="back-link" href="{{ path('site_list') }}">Retour aux sites</a>
+            <h1>Créer un site</h1>
+        </div>
+    </div>
+
+    <div class="create-layout">
+        {{ form_start(form, {attr: {class: 'card form'}}) }}
+            <div class="field">{{ form_row(form.name) }}</div>
+            <div class="field">{{ form_row(form.domain) }}</div>
+            <div class="form-actions">
+                <button type="submit" class="button button-primary">Créer le site</button>
+                <a class="button button-ghost" href="{{ path('site_list') }}">Annuler</a>
+            </div>
+        {{ form_end(form) }}
+
+        <aside class="card create-summary" aria-labelledby="create-summary-title">
+            <h2 id="create-summary-title">Ce que le panel prépare</h2>
+            <p class="muted small">Exemple pour un site nommé <code>monsite</code>.</p>
+            <ul class="check-list">
+                <li>Le dossier <code>{{ sites_root_dir }}/monsite/public</code> avec une page d'accueil</li>
+                <li>Le vhost Apache du domaine et de sa version www</li>
+                <li>La base <code>site_monsite</code> et son utilisateur</li>
+                <li>Le compte panel <code>monsite</code></li>
+                <li>Le compte FTP <code>monsite</code></li>
+            </ul>
+            <p class="muted small">Les mots de passe sont générés et affichés une seule fois, juste après la création.</p>
+        </aside>
+    </div>
+{% endblock %}

@@ -1,0 +1,13 @@
+# Rotation des journaux Apache des sites heberges (un fichier acces + un fichier erreur par site)
+/var/log/httpd/sites/*.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    sharedscripts
+    postrotate
+        /bin/systemctl reload httpd.service > /dev/null 2>/dev/null || true
+    endscript
+}

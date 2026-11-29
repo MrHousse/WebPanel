@@ -1,0 +1,67 @@
+# Fichiers a ne jamais versionner dans le depot du panel
+#
+# Les secrets du panel (APP_SECRET, mots de passe MariaDB) sont uniquement dans .env.local,
+# genere sur chaque serveur par deploy/install.sh. Le fichier .env, lui, est versionne :
+# il ne contient que des valeurs par defaut, sans aucun secret.
+
+###> secrets du panel ###
+# Configuration locale de chaque serveur (mots de passe, cle APP_SECRET)
+/.env.local
+/.env.local.php
+/.env.*.local
+# Cle privee de dechiffrement du coffre de secrets Symfony, pour tous les environnements
+/config/secrets/*/*.decrypt.private.php
+# Cles privees et certificats (FTPS, HTTPS...)
+*.key
+*.pem
+*.p12
+*.pfx
+# Sauvegardes et exports de bases de donnees
+*.sql
+*.sql.gz
+# Archives d'installation creees par deploy/build-archive.sh
+*.tar.gz
+###< secrets du panel ###
+
+###> symfony/framework-bundle ###
+/.env.local
+/.env.local.php
+/.env.*.local
+/config/secrets/prod/prod.decrypt.private.php
+/public/bundles/
+/var/
+/vendor/
+###< symfony/framework-bundle ###
+
+###> phpunit/phpunit ###
+/phpunit.xml
+/.phpunit.cache/
+###< phpunit/phpunit ###
+
+###> symfony/asset-mapper ###
+/public/assets/
+/assets/vendor/
+###< symfony/asset-mapper ###
+
+###> notes et fichiers des assistants IA ###
+# Notes personnelles (readme du projet, non publie)
+/readme.md
+/README.md
+# Consignes et reglages des assistants IA (Claude Code et autres), inutiles au fonctionnement du panel
+/AGENTS.md
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
+###< notes et fichiers des assistants IA ###
+
+###> outils et editeurs ###
+# Fichiers temporaires de vim et des editeurs (peuvent contenir une copie du fichier en cours d'edition)
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+.DS_Store
+# Cache de php-cs-fixer
+/.php-cs-fixer.cache
+###< outils et editeurs ###

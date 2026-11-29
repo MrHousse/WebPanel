@@ -1,0 +1,24 @@
+# Vhost du site {{ site.name }} - SITE SUSPENDU - fichier genere par le panel, ne pas modifier a la main
+# Toutes les adresses du site affichent la page "site suspendu" avec le code HTTP 503.
+# Les fichiers du site ne sont pas touches, ils sont seulement plus servis.
+
+<VirtualHost *:{{ httpPort }}>
+    ServerName {{ site.domain }}
+    ServerAlias www.{{ site.domain }}
+    DocumentRoot {{ suspendedPageDirectory }}
+
+    <Directory {{ suspendedPageDirectory }}>
+        Options -Indexes
+        AllowOverride None
+        Require all granted
+    </Directory>
+
+    # Toute requete recoit une erreur 503 (indisponible) dont la page est index.html
+    ErrorDocument 503 /index.html
+    RewriteEngine On
+    RewriteCond %{REQUEST_URI} !^/index\.html$
+    RewriteRule ^ - [R=503,L]
+
+    ErrorLog /var/log/httpd/sites/{{ site.name }}-error.log
+    CustomLog /var/log/httpd/sites/{{ site.name }}-access.log combined
+</VirtualHost>

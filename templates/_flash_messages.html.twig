@@ -1,0 +1,7 @@
+{# Messages de succes et d'erreur, pour chaque type puis pour chaque message #}
+{% for messageType in ['success', 'error'] %}
+    {% for message in app.flashes(messageType) %}
+        {# Les erreurs sont annoncees tout de suite par les lecteurs d'ecran (role alert), les succes poliment (role status) #}
+        <div class="alert alert-{{ messageType }}" role="{{ messageType == 'error' ? 'alert' : 'status' }}">{{ message }}</div>
+    {% endfor %}
+{% endfor %}

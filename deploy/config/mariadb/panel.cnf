@@ -1,0 +1,12 @@
+# Configuration MariaDB du panel d'hebergement
+
+[mysqld]
+# Ecoute uniquement en local : le panel et les sites sont sur le meme serveur
+bind-address = 127.0.0.1
+
+# Encodage par defaut des nouvelles bases (accents, caracteres speciaux)
+character-set-server = utf8mb4
+collation-server = utf8mb4_unicode_ci
+
+[client]
+default-character-set = utf8mb4

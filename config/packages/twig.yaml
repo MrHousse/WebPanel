@@ -1,0 +1,16 @@
+twig:
+    file_name_pattern: '*.twig'
+
+    # Variables disponibles dans tous les templates
+    globals:
+        # Port HTTP d'Apache, ajoute aux liens vers les sites
+        apache_http_port: '%env(int:APACHE_HTTP_PORT)%'
+        # Adresse et port du serveur FTP, affiches avec les acces FTP des sites
+        ftp_host: '%env(FTP_HOST)%'
+        ftp_port: '%env(int:FTP_PORT)%'
+        # Dossier des fichiers des sites, affiche sur la page de creation d'un site
+        sites_root_dir: '%env(SITES_ROOT_DIR)%'
+
+when@test:
+    twig:
+        strict_variables: true

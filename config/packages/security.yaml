@@ -1,0 +1,60 @@
+security:
+    # Hachage des mots de passe : Symfony choisit l'algorithme le plus solide disponible
+    password_hashers:
+        Symfony\Component\Security\Core\User\PasswordAuthenticatedUserInterface: 'auto'
+
+    # Les utilisateurs du panel sont dans la table user, retrouves par leur identifiant
+    providers:
+        panel_users:
+            entity:
+                class: App\Entity\User
+                property: username
+
+    firewalls:
+        dev:
+            # Outils de developpement et fichiers statiques accessibles sans connexion
+            pattern: ^/(_profiler(/|$)|(_wdt|assets|build)/)
+            security: false
+        main:
+            lazy: true
+            provider: panel_users
+
+            # Refuse la connexion des comptes dont le site est suspendu
+            user_checker: App\Security\SiteUserChecker
+
+            # Connexion par formulaire sur /login
+            form_login:
+                login_path: login
+                check_path: login
+                enable_csrf: true
+                default_target_path: site_list
+
+            # Blocage temporaire apres 5 essais rates par minute (par identifiant et par IP)
+            login_throttling:
+                max_attempts: 5
+                interval: '1 minute'
+
+            logout:
+                path: logout
+                target: login
+
+    # L'admin a aussi tous les droits d'un utilisateur de site
+    role_hierarchy:
+        ROLE_ADMIN: ROLE_SITE_USER
+
+    # Seule la premiere regle qui correspond est appliquee
+    access_control:
+        - { path: ^/login$, roles: PUBLIC_ACCESS }
+        - { path: ^/admin, roles: ROLE_ADMIN }
+        - { path: ^/, roles: ROLE_USER }
+
+when@test:
+    security:
+        password_hashers:
+            # Password hashers are resource-intensive by design to ensure security.
+            # In tests, it's safe to reduce their cost to improve performance.
+            Symfony\Component\Security\Core\User\PasswordAuthenticatedUserInterface:
+                algorithm: auto
+                cost: 4 # Lowest possible value for bcrypt
+                time_cost: 3 # Lowest possible value for argon
+                memory_cost: 10 # Lowest possible value for argon

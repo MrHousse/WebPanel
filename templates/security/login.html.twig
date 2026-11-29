@@ -1,0 +1,41 @@
+{% extends 'base.html.twig' %}
+
+{% block title %}Connexion - {{ parent() }}{% endblock %}
+
+{# La page de connexion remplace toute la mise en page : carte centree, sans barre de navigation #}
+{% block page %}
+    <main class="auth">
+        <div class="auth-card">
+            <div class="brand brand-large">
+                <span class="brand-mark" aria-hidden="true">P</span>
+                <span>Panel d'hébergement</span>
+            </div>
+
+            <h1 class="auth-title">Connexion</h1>
+            <p class="muted">Connecte-toi avec ton identifiant administrateur ou celui de ton site.</p>
+
+            {{ include('_flash_messages.html.twig') }}
+
+            {# Si la derniere tentative a echoue, on affiche le message d'erreur traduit par Symfony #}
+            {% if loginError %}
+                <div class="alert alert-error" role="alert">{{ loginError.messageKey|trans(loginError.messageData, 'security') }}</div>
+            {% endif %}
+
+            <form method="post" action="{{ path('login') }}" class="form form-plain">
+                <div class="field">
+                    <label for="username">Identifiant</label>
+                    <input type="text" id="username" name="_username" value="{{ lastUsername }}" autocomplete="username" required autofocus>
+                </div>
+
+                <div class="field">
+                    <label for="password">Mot de passe</label>
+                    <input type="password" id="password" name="_password" autocomplete="current-password" required>
+                </div>
+
+                <input type="hidden" name="_csrf_token" data-controller="csrf-protection" value="{{ csrf_token('authenticate') }}">
+
+                <button type="submit" class="button button-primary button-block">Se connecter</button>
+            </form>
+        </div>
+    </main>
+{% endblock %}

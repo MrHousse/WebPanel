@@ -1,0 +1,6 @@
+#%PAM-1.0
+# Authentification des comptes FTP virtuels des sites
+# Les comptes et les hashs des mots de passe (crypt SHA-512) sont dans /etc/vsftpd/virtual/users.db,
+# fichier regenere par le panel a chaque creation, suspension, reactivation ou suppression de site.
+auth    required pam_userdb.so db=/etc/vsftpd/virtual/users crypt=crypt
+account required pam_userdb.so db=/etc/vsftpd/virtual/users crypt=crypt

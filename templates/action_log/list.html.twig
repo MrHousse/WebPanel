@@ -1,0 +1,57 @@
+{% extends 'base.html.twig' %}
+
+{% block title %}Logs - {{ parent() }}{% endblock %}
+
+{% block body %}
+    <div class="page-header">
+        <div>
+            <h1>Logs</h1>
+            <p class="page-subtitle">Les {{ maximumDisplayedLogs }} dernières actions, de la plus récente à la plus ancienne.</p>
+        </div>
+    </div>
+
+    {# Si le journal est vide, on affiche un message a la place du tableau #}
+    {% if actionLogs is empty %}
+        <div class="card empty-state">
+            <h2>Aucune action enregistrée</h2>
+            <p>Les connexions et les actions sur les sites apparaîtront ici.</p>
+        </div>
+    {% else %}
+        <div class="card table-card">
+            <table class="table table-responsive">
+                <thead>
+                    <tr>
+                        <th scope="col">Date</th>
+                        <th scope="col">Compte</th>
+                        <th scope="col">Action</th>
+                        <th scope="col">Site</th>
+                        <th scope="col">Résultat</th>
+                        <th scope="col">Détails</th>
+                        <th scope="col">IP</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {# Une ligne par action #}
+                    {% for actionLog in actionLogs %}
+                        <tr>
+                            <td data-label="Date" class="nowrap">{{ actionLog.createdAt|date('d/m/Y H:i:s') }}</td>
+                            <td data-label="Compte"><code>{{ actionLog.username }}</code></td>
+                            <td data-label="Action">{{ actionLabels[actionLog.action] ?? actionLog.action }}</td>
+                            <td data-label="Site">{{ actionLog.siteName ?? '-' }}</td>
+                            {# Pastille verte si l'action a reussi, rouge sinon #}
+                            <td data-label="Résultat">
+                                {% if actionLog.success %}
+                                    <span class="status status-working"><span class="status-dot" aria-hidden="true"></span>Réussi</span>
+                                {% else %}
+                                    <span class="status status-error"><span class="status-dot" aria-hidden="true"></span>Echec</span>
+                                {% endif %}
+                            </td>
+                            <td data-label="Détails" class="log-details">{{ actionLog.details ?? '' }}</td>
+                            <td data-label="IP" class="nowrap">{{ actionLog.ipAddress ?? '' }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% endif %}
+{% endblock %}

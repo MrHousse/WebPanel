@@ -1,0 +1,2 @@
+# Le panel peut uniquement tester la conf Apache et la recharger sans couper les connexions
+panel ALL=(root) NOPASSWD: /usr/sbin/apachectl configtest, /usr/sbin/apachectl graceful

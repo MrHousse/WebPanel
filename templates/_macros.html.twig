@@ -1,0 +1,23 @@
+{#
+    Macros communes aux pages du panel.
+    Utilisation : {% import '_macros.html.twig' as ui %} puis {{ ui.access_row('Libelle', valeur) }}
+#}
+
+{# Ligne d'une liste d'acces : libelle, valeur en police fixe, et bouton Copier si demande #}
+{% macro access_row(label, value, copyable = true) %}
+    <div class="access-row">
+        <dt>{{ label }}</dt>
+        <dd>
+            <code>{{ value }}</code>
+            {# Le bouton Copier n'est affiche que pour les valeurs utiles a copier (identifiants, mots de passe) #}
+            {% if copyable %}
+                <button type="button"
+                        class="button button-ghost button-small copy-button"
+                        aria-label="Copier : {{ label }}"
+                        data-controller="clipboard"
+                        data-clipboard-text-value="{{ value }}"
+                        data-action="clipboard#copy">Copier</button>
+            {% endif %}
+        </dd>
+    </div>
+{% endmacro %}

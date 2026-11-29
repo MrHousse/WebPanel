@@ -1,0 +1,287 @@
+{% extends 'base.html.twig' %}
+
+{% block title %}Documentation technique - {{ parent() }}{% endblock %}
+
+{% block body %}
+    <div class="page-header">
+        <div>
+            <h1>Documentation technique</h1>
+            <p class="page-subtitle">Fonctionnement du panel, emplacement des fichiers et dépannage.</p>
+        </div>
+    </div>
+
+    <div class="doc-layout">
+        <nav class="doc-summary" aria-labelledby="doc-summary-title">
+            <h2 id="doc-summary-title">Sommaire</h2>
+            <ol>
+                <li><a href="#architecture">1. Architecture</a></li>
+                <li><a href="#installation">2. Installation</a></li>
+                <li><a href="#cycle-de-vie">3. Cycle de vie d'un site</a></li>
+                <li><a href="#chemins">4. Fichiers et dossiers</a></li>
+                <li><a href="#comptes">5. Comptes et droits</a></li>
+                <li><a href="#apache">6. Apache et PHP</a></li>
+                <li><a href="#mariadb">7. MariaDB</a></li>
+                <li><a href="#ftp">8. FTP</a></li>
+                <li><a href="#verification">9. Vérification des sites</a></li>
+                <li><a href="#securite">10. Sécurité</a></li>
+                <li><a href="#commandes">11. Commandes utiles</a></li>
+                <li><a href="#code">12. Organisation du code</a></li>
+                <li><a href="#depannage">13. Dépannage</a></li>
+                <li><a href="#evolutions">14. Evolutions prévues</a></li>
+            </ol>
+        </nav>
+
+        <div class="card doc">
+            <section id="architecture">
+                <h2>1. Architecture</h2>
+                <table class="table doc-table">
+                    <tbody>
+                        <tr><th>Système</th><td>AlmaLinux 9</td></tr>
+                        <tr><th>Panel</th><td>Symfony 8.1 (back) et Twig (front), PHP 8.4 (dépôt AppStream)</td></tr>
+                        <tr><th>Serveur web</th><td>Apache 2.4 (httpd), port <code>{{ configuration.httpPort }}</code>, PHP via php-fpm</td></tr>
+                        <tr><th>Base de données</th><td>MariaDB 10.5, écoute uniquement en local (127.0.0.1), encodage utf8mb4</td></tr>
+                        <tr><th>FTP</th><td>vsftpd (dépôt AppStream), comptes virtuels, port <code>{{ configuration.ftpPort }}</code> et ports passifs 30000 à 30009</td></tr>
+                        <tr><th>Accès au panel</th><td>Vhost par défaut d'Apache : l'adresse IP du serveur, ou tout domaine qui ne correspond à aucun site, affiche le panel</td></tr>
+                    </tbody>
+                </table>
+                <p>Le panel est la seule source de vérité : les fichiers de conf générés (vhosts, comptes FTP) ne doivent pas être modifiés à la main, ils sont réécrits par le panel.</p>
+            </section>
+
+            <section id="installation">
+                <h2>2. Installation</h2>
+                <p>L'installation complète (paquets, configuration système, base de données, construction du panel) est faite par le script <code>deploy/install.sh</code>, lancé en root.</p>
+
+                <h3>Avec git (cas normal)</h3>
+                <pre class="doc-code">git clone &lt;depot&gt; /home/pannel
+/home/pannel/deploy/install.sh --host &lt;adresse_du_serveur&gt;
+
+# Mise à jour
+cd /home/pannel &amp;&amp; git pull &amp;&amp; deploy/install.sh --host &lt;adresse_du_serveur&gt;</pre>
+                <p>Le projet est installé sur place : le script ne copie ni ne déplace le code, c'est git qui le met à jour. Il faut relancer le script après chaque <code>git pull</code> : il remet à jour les droits, les dépendances, les assets compilés et le cache. Le script autorise root à lancer git dans <code>/home/pannel</code> (dossier qui appartient à <code>panel</code>).</p>
+
+                <h3>Sans accès au dépôt (archive)</h3>
+                <ol>
+                    <li>Sur un serveur qui a le projet, créer l'archive : <code>deploy/build-archive.sh</code>. Elle est écrite dans <code>/home/pannel-&lt;date&gt;.tar.gz</code>, sans <code>vendor/</code>, <code>var/</code>, <code>.env.local</code> ni <code>public/assets</code>.</li>
+                    <li>Copier l'archive dans <code>/home</code> du serveur cible, extraire le script puis le lancer :
+                        <pre class="doc-code">tar -xzf pannel-XXXX.tar.gz pannel/deploy/install.sh --strip-components=2
+./install.sh --host &lt;adresse_du_serveur&gt; /home/pannel-XXXX.tar.gz</pre>
+                    </li>
+                </ol>
+                <p>Le script accepte aussi un dossier de projet placé ailleurs (<code>install.sh /chemin/du/projet</code>) : il est alors copié dans <code>/home/pannel</code>. Avec une archive ou un dossier, une mise à jour déplace l'ancienne version dans <code>/home/pannel.old-&lt;date&gt;</code>.</p>
+
+                <h3>Dans tous les cas</h3>
+                <p>Options : <code>--http-port</code> (7941 par défaut), <code>--ftp-port</code> (2121 par défaut), <code>--admin NOM</code>. Le script demande l'identifiant et le mot de passe de l'admin s'il n'en existe aucun. Il peut être relancé sans risque : la clé <code>APP_SECRET</code> est conservée, les sites ne sont pas touchés et les mots de passe MariaDB du panel sont régénérés. Journal complet : <code>/var/log/panel-install-&lt;date&gt;.log</code>.</p>
+                <p>Les modèles des fichiers de configuration système sont dans <code>deploy/config/</code> : toute modification de la configuration du serveur doit aussi y être reportée, sinon une réinstallation l'effacera.</p>
+            </section>
+
+            <section id="cycle-de-vie">
+                <h2>3. Cycle de vie d'un site</h2>
+                <p>Le nom du site (3 à 30 caractères, minuscules et chiffres, commence par une lettre) sert partout : dossier, vhost, base, comptes. Exemple avec le nom <code>monsite</code> :</p>
+
+                <h3>Création (admin)</h3>
+                <ol>
+                    <li>Dossier <code>{{ configuration.sitesRootDirectory }}/monsite/public</code> avec une page d'accueil par défaut.</li>
+                    <li>Base <code>site_monsite</code> et utilisateur MariaDB <code>site_monsite</code>, avec tous les droits sur sa base.</li>
+                    <li>Vhost <code>{{ configuration.vhostDirectory }}/monsite.conf</code> (domaine et www.domaine), test de la conf puis rechargement d'Apache.</li>
+                    <li>Fiche du site et compte panel <code>monsite</code> (rôle utilisateur de site).</li>
+                    <li>Compte FTP <code>monsite</code>.</li>
+                </ol>
+                <p>Les mots de passe (panel, FTP, base) sont générés et affichés une seule fois, avec un bouton Copier. Si une étape échoue, les étapes déjà faites sont annulées : rien ne reste à moitié créé, et une base ou un compte qui existait avant n'est jamais touché.</p>
+
+                <h3>Suspension (admin, avec confirmation)</h3>
+                <ul>
+                    <li>Le vhost est remplacé par un vhost qui renvoie la page <code>{{ configuration.suspendedPageDirectory }}/index.html</code> avec le code HTTP 503, pour toutes les adresses du site.</li>
+                    <li>Les droits MariaDB de l'utilisateur sur sa base sont retirés (REVOKE). Les connexions déjà ouvertes gardent leur accès jusqu'à leur fermeture.</li>
+                    <li>Le compte FTP est bloqué (un "!" est ajouté devant le hash de son mot de passe).</li>
+                    <li>Le compte panel ne peut plus se connecter, et une session déjà ouverte est fermée à la requête suivante.</li>
+                </ul>
+                <p>Rien n'est supprimé. La réactivation remet tout en place avec les mêmes mots de passe.</p>
+
+                <h3>Suppression (admin, avec confirmation)</h3>
+                <p>Dans cet ordre : vhost (le site n'est plus servi), base et utilisateur MariaDB, dossier du site (fichiers envoyés en FTP compris), fiche du site et compte panel, compte FTP. Si une étape échoue, la fiche est conservée pour pouvoir relancer la suppression.</p>
+            </section>
+
+            <section id="chemins">
+                <h2>4. Fichiers et dossiers</h2>
+                <table class="table doc-table">
+                    <tbody>
+                        <tr><th><code>{{ configuration.projectDirectory }}</code></th><td>Code du panel (propriétaire : utilisateur système <code>panel</code>)</td></tr>
+                        <tr><th><code>{{ configuration.projectDirectory }}/.env</code></th><td>Configuration par défaut du panel (sans secret)</td></tr>
+                        <tr><th><code>{{ configuration.projectDirectory }}/.env.local</code></th><td>Secrets : clé APP_SECRET et mots de passe MariaDB du panel. Droits 600, à ne jamais versionner</td></tr>
+                        <tr><th><code>{{ configuration.projectDirectory }}/deploy/</code></th><td>Scripts d'archive et d'installation, modèles de configuration système</td></tr>
+                        <tr><th><code>{{ configuration.sitesRootDirectory }}/&lt;nom&gt;/public</code></th><td>Racine web de chaque site</td></tr>
+                        <tr><th><code>{{ configuration.suspendedPageDirectory }}/index.html</code></th><td>Page affichée par les sites suspendus</td></tr>
+                        <tr><th><code>/etc/httpd/conf.d/00-panel.conf</code></th><td>Vhost du panel (vhost par défaut du port {{ configuration.httpPort }}) et en-têtes de sécurité</td></tr>
+                        <tr><th><code>/etc/httpd/conf.d/zz-sites.conf</code></th><td>Charge les vhosts des sites</td></tr>
+                        <tr><th><code>{{ configuration.vhostDirectory }}/&lt;nom&gt;.conf</code></th><td>Vhost de chaque site, généré par le panel (droits 640, dossier en 2770 root:panel)</td></tr>
+                        <tr><th><code>/etc/php-fpm.d/panel.conf</code></th><td>Pool php-fpm du panel (utilisateur <code>panel</code>)</td></tr>
+                        <tr><th><code>/etc/php-fpm.d/www.conf</code></th><td>Pool php-fpm commun des sites (utilisateur <code>apache</code>)</td></tr>
+                        <tr><th><code>/etc/systemd/system/php-fpm.service.d/umask.conf</code></th><td>umask 0027 de php-fpm : les fichiers créés par PHP ne sont pas lisibles par les autres utilisateurs</td></tr>
+                        <tr><th><code>/etc/my.cnf.d/panel.cnf</code></th><td>Réglages MariaDB (écoute locale, utf8mb4)</td></tr>
+                        <tr><th><code>/etc/vsftpd/vsftpd.conf</code></th><td>Configuration FTP (original sauvegardé dans <code>vsftpd.conf.origine</code>)</td></tr>
+                        <tr><th><code>/etc/pam.d/vsftpd-virtual</code></th><td>Authentification des comptes FTP virtuels</td></tr>
+                        <tr><th><code>{{ configuration.ftpUsersDirectory }}/users.db</code></th><td>Comptes FTP (identifiant et hash), régénéré entièrement par le panel</td></tr>
+                        <tr><th><code>/etc/vsftpd/ssl/</code></th><td>Certificat auto-signé pour le FTPS</td></tr>
+                        <tr><th><code>/etc/sudoers.d/panel</code></th><td>Commandes root autorisées au panel</td></tr>
+                        <tr><th><code>/etc/logrotate.d/panel-sites</code></th><td>Rotation des journaux Apache des sites</td></tr>
+                        <tr><th><code>/var/log/httpd/panel-*.log</code></th><td>Journaux Apache du panel</td></tr>
+                        <tr><th><code>/var/log/httpd/sites/&lt;nom&gt;-*.log</code></th><td>Journaux Apache de chaque site</td></tr>
+                        <tr><th><code>{{ configuration.projectDirectory }}/var/log/php-error.log</code></th><td>Erreurs PHP du panel</td></tr>
+                        <tr><th><code>{{ configuration.projectDirectory }}/var/log/</code></th><td>Journaux Symfony du panel</td></tr>
+                        <tr><th><code>/var/log/vsftpd.log</code></th><td>Connexions et transferts FTP</td></tr>
+                    </tbody>
+                </table>
+            </section>
+
+            <section id="comptes">
+                <h2>5. Comptes et droits</h2>
+                <table class="table doc-table">
+                    <thead>
+                        <tr><th>Compte</th><th>Type</th><th>Droits</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td><code>panel</code></td><td>Utilisateur système</td><td>Exécute le PHP du panel, propriétaire du code, des dossiers des sites et des comptes FTP. Via sudo, peut uniquement lancer <code>apachectl configtest</code> et <code>apachectl graceful</code>. Ecrit dans {{ configuration.vhostDirectory }}.</td></tr>
+                        <tr><td><code>apache</code></td><td>Utilisateur système</td><td>Exécute le PHP des sites (pool www). Ne peut ni lire <code>.env.local</code>, ni modifier les fichiers du panel ou les vhosts.</td></tr>
+                        <tr><td><code>panel_app</code></td><td>MariaDB</td><td>Tous les droits sur la base <code>panel</code> uniquement. Utilisé par Symfony (DATABASE_URL).</td></tr>
+                        <tr><td><code>panel_provisioner</code></td><td>MariaDB</td><td>Tous les droits sur les bases dont le nom commence par <code>site</code>, et création d'utilisateurs. Aucun accès à la base <code>panel</code>.</td></tr>
+                        <tr><td><code>site_&lt;nom&gt;</code></td><td>MariaDB</td><td>Tous les droits sur sa base <code>site_&lt;nom&gt;</code> uniquement.</td></tr>
+                        <tr><td>Admin du panel</td><td>Panel</td><td>Voit tous les sites, crée, suspend, réactive, supprime, gère le FTP, voit les logs et cette documentation.</td></tr>
+                        <tr><td><code>&lt;nom&gt;</code></td><td>Panel</td><td>Utilisateur d'un site : voit uniquement la fiche de son site, sans action possible.</td></tr>
+                        <tr><td><code>&lt;nom&gt;</code></td><td>FTP (virtuel)</td><td>Enfermé dans {{ configuration.sitesRootDirectory }}/&lt;nom&gt;. Les fichiers envoyés appartiennent à <code>panel</code>, en 644 (lisibles par Apache).</td></tr>
+                    </tbody>
+                </table>
+            </section>
+
+            <section id="apache">
+                <h2>6. Apache et PHP</h2>
+                <ul>
+                    <li>Le port d'écoute est défini par <code>Listen</code> dans <code>/etc/httpd/conf/httpd.conf</code>. S'il change, il faut aussi changer le port du vhost du panel (<code>00-panel.conf</code>) et <code>APACHE_HTTP_PORT</code> dans <code>.env.local</code> (utilisé pour les nouveaux vhosts, les liens et la vérification des sites). Les vhosts déjà générés ne sont pas réécrits automatiquement.</li>
+                    <li>Avant chaque rechargement, le panel teste la conf (<code>apachectl configtest</code>). Si le test échoue, le fichier qu'il venait d'écrire est retiré ou l'ancien est remis, et Apache n'est pas rechargé.</li>
+                    <li>Les modèles des vhosts sont dans <code>templates/apache/</code> : <code>vhost.conf.twig</code> (site actif) et <code>vhost_suspended.conf.twig</code> (site suspendu).</li>
+                    <li>Les sites autorisent les fichiers <code>.htaccess</code> (AllowOverride All) et n'affichent pas la liste des fichiers d'un dossier.</li>
+                </ul>
+            </section>
+
+            <section id="mariadb">
+                <h2>7. MariaDB</h2>
+                <ul>
+                    <li>Le panel utilise deux comptes séparés : <code>panel_app</code> pour ses propres données, <code>panel_provisioner</code> pour gérer les bases des sites. Les mots de passe sont dans <code>.env.local</code>.</li>
+                    <li>Le compte root MariaDB n'est jamais utilisé par le panel (accès root par socket local uniquement).</li>
+                    <li>Les changements de structure de la base <code>panel</code> passent par les migrations Doctrine (dossier <code>migrations/</code>).</li>
+                </ul>
+            </section>
+
+            <section id="ftp">
+                <h2>8. FTP</h2>
+                <ul>
+                    <li>Serveur : <code>{{ configuration.ftpHost }}</code>, port <code>{{ configuration.ftpPort }}</code> (valeurs affichées aux utilisateurs, à garder identiques à <code>listen_port</code> et <code>pasv_address</code> dans <code>vsftpd.conf</code>).</li>
+                    <li>Ports passifs 30000 à 30009 : ils doivent être accessibles depuis l'extérieur, comme le port FTP.</li>
+                    <li>FTPS (FTP explicite sur TLS) disponible mais pas obligatoire, avec un certificat auto-signé.</li>
+                    <li>Les comptes ne sont pas des utilisateurs Linux. Le hash de chaque mot de passe (crypt SHA-512) est stocké dans la fiche du site ; le fichier <code>users.db</code> est régénéré entièrement à chaque création, suspension, réactivation, suppression ou changement de mot de passe.</li>
+                    <li>Les sites créés avant l'ajout du FTP n'ont pas de compte : action "Créer le compte FTP" dans le menu Plus de la liste.</li>
+                </ul>
+            </section>
+
+            <section id="verification">
+                <h2>9. Vérification des sites</h2>
+                <ul>
+                    <li>A chaque affichage de la liste, chaque site actif reçoit une requête HTTP (curl) envoyée à Apache sur ce serveur, avec le domaine du site. Les domaines qui ne pointent pas encore vers le serveur sont donc vérifiés quand même.</li>
+                    <li>Code 200 : "Fonctionne". Tout autre code, ou aucune réponse en 5 secondes : "Erreur", avec le détail au clic. Les sites suspendus ne sont pas vérifiés.</li>
+                    <li>Les redirections ne sont pas suivies : un site qui redirige apparaît en erreur, avec l'adresse de destination.</li>
+                    <li>Les sites sont vérifiés en parallèle : la liste attend au plus 5 secondes, quel que soit le nombre de sites.</li>
+                </ul>
+            </section>
+
+            <section id="securite">
+                <h2>10. Sécurité</h2>
+                <ul>
+                    <li><strong>Requêtes SQL</strong> : Doctrine prépare toutes les requêtes du panel. Pour la gestion des bases des sites, MariaDB refuse les paramètres dans CREATE, GRANT, REVOKE et DROP : les noms passent une liste blanche puis sont échappés, et le mot de passe n'est jamais inséré (seulement son hash, calculé par une requête préparée).</li>
+                    <li><strong>Formulaires</strong> : validation stricte (lettres, chiffres, points, tirets), jeton anti-falsification (CSRF) sur tous les formulaires, affichage échappé par Twig (pas d'injection de HTML ou de JavaScript). Le panel ne lit jamais de XML.</li>
+                    <li><strong>Connexion</strong> : mots de passe hachés, blocage temporaire après 5 essais ratés par minute.</li>
+                    <li><strong>Journal</strong> : chaque connexion (réussie ou refusée), déconnexion, création, suspension, réactivation, suppression et changement de mot de passe FTP est enregistré avec la date, le compte, le site, le résultat, le détail de l'erreur éventuelle et l'adresse IP. Visible par l'admin dans le menu Logs (500 dernières actions). Les mots de passe ne sont jamais journalisés.</li>
+                    <li><strong>Actions critiques</strong> : suppression, suspension et changement de mot de passe FTP demandent une confirmation dans le navigateur avant l'envoi de la requête.</li>
+                    <li><strong>Droits sur les fichiers</strong> : vhosts, code du panel et dossier <code>var/</code> ne sont modifiables que par <code>panel</code> (aucun fichier modifiable par tous), umask 0027 pour php-fpm.</li>
+                    <li><strong>En-têtes HTTP</strong> du panel : pas d'affichage dans une iframe, formulaires envoyés uniquement vers le panel, pas de détection automatique du type des fichiers.</li>
+                    <li><strong>A savoir</strong> : le panel et le FTP sont en clair (pas de HTTPS ni de FTPS obligatoire). Le PHP de tous les sites tourne dans le même pool, sous l'utilisateur <code>apache</code> : un site peut lire les fichiers d'un autre, et peut joindre le socket php-fpm du panel. Un pool et un utilisateur système par site sont nécessaires pour isoler complètement les sites (voir Evolutions prévues).</li>
+                </ul>
+            </section>
+
+            <section id="commandes">
+                <h2>11. Commandes utiles</h2>
+                <p>Depuis <code>{{ configuration.projectDirectory }}</code> :</p>
+                <pre class="doc-code">sudo -u panel php bin/console app:create-admin &lt;identifiant&gt;   # créer un admin ou changer son mot de passe
+sudo -u panel php bin/console cache:clear                      # vider le cache du panel
+sudo -u panel php bin/console asset-map:compile                # en prod : recompiler CSS et JS après chaque modification de assets/
+sudo -u panel php bin/console doctrine:migrations:migrate      # appliquer les migrations de la base panel
+deploy/build-archive.sh                                        # créer l'archive d'installation dans /home</pre>
+                <p>Services :</p>
+                <pre class="doc-code">apachectl configtest &amp;&amp; systemctl reload httpd   # tester puis recharger Apache
+systemctl restart php-fpm                         # redémarrer PHP
+systemctl restart vsftpd                          # redémarrer le FTP
+systemctl restart mariadb                         # redémarrer MariaDB
+systemctl status httpd php-fpm vsftpd mariadb     # état des services</pre>
+            </section>
+
+            <section id="code">
+                <h2>12. Organisation du code</h2>
+                <table class="table doc-table">
+                    <tbody>
+                        <tr><th><code>src/Controller/SiteController.php</code></th><td>Pages de la liste et actions : créer, suspendre, réactiver, mot de passe FTP, supprimer</td></tr>
+                        <tr><th><code>src/Controller/SecurityController.php</code></th><td>Connexion et déconnexion</td></tr>
+                        <tr><th><code>src/Controller/DocumentationController.php</code></th><td>Cette page</td></tr>
+                        <tr><th><code>src/Controller/ActionLogController.php</code></th><td>Page des logs (/admin/logs)</td></tr>
+                        <tr><th><code>src/Service/ActionLogger.php</code></th><td>Ecriture du journal des actions (table action_log)</td></tr>
+                        <tr><th><code>src/EventSubscriber/AuthenticationLogSubscriber.php</code></th><td>Journalisation des connexions, refus et déconnexions</td></tr>
+                        <tr><th><code>src/Service/SiteManager.php</code></th><td>Enchaîne les étapes de chaque action et annule en cas d'échec</td></tr>
+                        <tr><th><code>src/Service/SiteFilesManager.php</code></th><td>Dossiers des sites</td></tr>
+                        <tr><th><code>src/Service/SiteDatabaseManager.php</code></th><td>Bases et utilisateurs MariaDB des sites</td></tr>
+                        <tr><th><code>src/Service/ApacheVhostManager.php</code></th><td>Vhosts et rechargement d'Apache</td></tr>
+                        <tr><th><code>src/Service/FtpAccountManager.php</code></th><td>Comptes FTP</td></tr>
+                        <tr><th><code>src/Service/SiteHealthChecker.php</code></th><td>Vérification des sites (colonne Etat)</td></tr>
+                        <tr><th><code>src/Security/SiteUserChecker.php</code></th><td>Refus de connexion des comptes de sites suspendus</td></tr>
+                        <tr><th><code>src/EventSubscriber/SuspendedSiteLogoutSubscriber.php</code></th><td>Déconnexion des sessions ouvertes d'un site suspendu</td></tr>
+                        <tr><th><code>src/Command/CreateAdminCommand.php</code></th><td>Commande app:create-admin</td></tr>
+                        <tr><th><code>src/Entity/</code></th><td>Site, User et ActionLog</td></tr>
+                        <tr><th><code>templates/</code></th><td>Pages Twig ; <code>_macros.html.twig</code> (ligne d'accès avec bouton Copier), <code>_flash_messages.html.twig</code>, <code>site/_status.html.twig</code> (pastille d'état)</td></tr>
+                        <tr><th><code>assets/styles/app.css</code></th><td>Styles du panel (couleurs en variables, mode sombre automatique)</td></tr>
+                        <tr><th><code>assets/lib/dialog.js</code></th><td>Fenêtre de dialogue du panel, utilisée par les confirmations et les messages</td></tr>
+                        <tr><th><code>assets/controllers/</code></th><td>Contrôleurs Stimulus : confirmation avant action critique (confirm), détail d'erreur de la colonne Etat (alert), bouton Copier (clipboard), menu Plus (menu)</td></tr>
+                    </tbody>
+                </table>
+            </section>
+
+            <section id="depannage">
+                <h2>13. Dépannage</h2>
+                <dl class="doc-faq">
+                    <dt>Une action échoue avec "Configuration Apache invalide"</dt>
+                    <dd>Lancer <code>apachectl configtest</code> pour voir la ligne en cause. Le panel n'a pas rechargé Apache, les sites en ligne ne sont pas touchés.</dd>
+                    <dt>Un site est en "Erreur"</dt>
+                    <dd>Cliquer sur la pastille rouge pour voir le code et le début de la réponse, puis regarder <code>/var/log/httpd/sites/&lt;nom&gt;-error.log</code>.</dd>
+                    <dt>Le FTP refuse la connexion</dt>
+                    <dd>Vérifier que le site n'est pas suspendu et qu'il a un compte FTP (colonne FTP). Sinon générer un nouveau mot de passe FTP. Vérifier aussi <code>systemctl status vsftpd</code> et que le port FTP n'est pas déjà utilisé par un autre service.</dd>
+                    <dt>Le FTP se connecte mais la liste des fichiers ne s'affiche pas</dt>
+                    <dd>Les ports passifs 30000 à 30009 ne sont pas accessibles depuis le client, ou <code>pasv_address</code> ne correspond pas à l'adresse du serveur vue par le client.</dd>
+                    <dt>"Les comptes FTP n'ont pas été mis à jour"</dt>
+                    <dd>L'action est enregistrée, seul le fichier des comptes FTP n'a pas suivi : relancer la même action depuis le panel.</dd>
+                    <dt>Page blanche ou erreur 500 sur le panel</dt>
+                    <dd>Voir <code>{{ configuration.projectDirectory }}/var/log/php-error.log</code> et <code>{{ configuration.projectDirectory }}/var/log/prod.log</code>, puis vider le cache.</dd>
+                    <dt>Le panel s'affiche sans mise en forme</dt>
+                    <dd>Les CSS et JS compilés manquent ou sont périmés : lancer <code>asset-map:compile</code> puis <code>cache:clear</code>.</dd>
+                    <dt>Mot de passe admin perdu</dt>
+                    <dd>Relancer <code>app:create-admin</code> avec le même identifiant : seul le mot de passe est changé.</dd>
+                </dl>
+            </section>
+
+            <section id="evolutions">
+                <h2>14. Evolutions prévues</h2>
+                <ul>
+                    <li>Un utilisateur système et un pool php-fpm par site (isolation complète des sites, puis choix de la version de PHP par site).</li>
+                    <li>HTTPS automatique avec Let's Encrypt (panel et sites).</li>
+                    <li>FTPS obligatoire ou SFTP.</li>
+                    <li>Affichage de l'espace disque utilisé (fichiers et base de données).</li>
+                    <li>Mise sous git du code du panel.</li>
+                </ul>
+            </section>
+        </div>
+    </div>
+{% endblock %}

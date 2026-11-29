@@ -1,0 +1,232 @@
+{% extends 'base.html.twig' %}
+{% import '_macros.html.twig' as ui %}
+
+{% block title %}{{ is_granted('ROLE_ADMIN') ? 'Sites' : 'Mon site' }} - {{ parent() }}{% endblock %}
+
+{% block body %}
+    {% set isAdmin = is_granted('ROLE_ADMIN') %}
+
+    <div class="page-header">
+        <div>
+            <h1>{{ isAdmin ? 'Sites' : 'Mon site' }}</h1>
+            {# Sous-titre : nombre de sites pour l'admin #}
+            {% if isAdmin %}
+                <p class="page-subtitle">{{ sites|length }} site{{ sites|length > 1 ? 's' : '' }} hébergé{{ sites|length > 1 ? 's' : '' }}</p>
+            {% endif %}
+        </div>
+
+        {# Seul l'admin peut creer un site #}
+        {% if isAdmin %}
+            <a class="button button-primary" href="{{ path('site_create') }}">Créer un site</a>
+        {% endif %}
+    </div>
+
+    {# Acces du site qui vient d'etre cree : affiches une seule fois, pour chaque message recu #}
+    {% for siteAccess in app.flashes('site_access') %}
+        <section class="card access-card" aria-labelledby="access-title-{{ loop.index }}">
+            <div class="access-card-header">
+                <h2 id="access-title-{{ loop.index }}">Accès du site {{ siteAccess.panelUser }}</h2>
+                <p>Note ces accès maintenant : les mots de passe ne seront plus jamais affichés.</p>
+            </div>
+            <div class="access-groups">
+                <div class="access-group">
+                    <h3>Panel</h3>
+                    <dl class="access-list">
+                        {{ ui.access_row('Identifiant', siteAccess.panelUser) }}
+                        {{ ui.access_row('Mot de passe', siteAccess.panelPassword) }}
+                    </dl>
+                </div>
+                <div class="access-group">
+                    <h3>FTP</h3>
+                    <dl class="access-list">
+                        {{ ui.access_row('Serveur', ftp_host ~ ':' ~ ftp_port) }}
+                        {{ ui.access_row('Identifiant', siteAccess.ftpUser) }}
+                        {{ ui.access_row('Mot de passe', siteAccess.ftpPassword) }}
+                    </dl>
+                </div>
+                <div class="access-group">
+                    <h3>Base de données</h3>
+                    <dl class="access-list">
+                        {{ ui.access_row('Serveur', 'localhost', false) }}
+                        {{ ui.access_row('Base', siteAccess.database) }}
+                        {{ ui.access_row('Utilisateur', siteAccess.databaseUser) }}
+                        {{ ui.access_row('Mot de passe', siteAccess.databasePassword) }}
+                    </dl>
+                </div>
+            </div>
+        </section>
+    {% endfor %}
+
+    {# Nouveau mot de passe FTP d'un site : affiche une seule fois, pour chaque message recu #}
+    {% for ftpAccess in app.flashes('ftp_access') %}
+        <section class="card access-card" aria-labelledby="ftp-title-{{ loop.index }}">
+            <div class="access-card-header">
+                <h2 id="ftp-title-{{ loop.index }}">Nouvel accès FTP</h2>
+                <p>Note ce mot de passe maintenant : il ne sera plus jamais affiché.</p>
+            </div>
+            <dl class="access-list">
+                {{ ui.access_row('Serveur', ftp_host ~ ':' ~ ftp_port) }}
+                {{ ui.access_row('Identifiant', ftpAccess.ftpUser) }}
+                {{ ui.access_row('Mot de passe', ftpAccess.ftpPassword) }}
+            </dl>
+        </section>
+    {% endfor %}
+
+    {# Aucun site visible : message d'accueil a la place de la liste #}
+    {% if sites is empty %}
+        <div class="card empty-state">
+            <h2>Aucun site pour le moment</h2>
+            {# L'admin peut creer le premier site, l'utilisateur d'un site doit contacter l'admin #}
+            {% if isAdmin %}
+                <p>Crée un premier site : le panel prépare son dossier, son vhost, sa base de données et ses accès.</p>
+                <a class="button button-primary" href="{{ path('site_create') }}">Créer un site</a>
+            {% else %}
+                <p>Aucun site n'est rattaché à ton compte. Contacte l'administrateur.</p>
+            {% endif %}
+        </div>
+
+    {# Utilisateur d'un site : une fiche detaillee de son site plutot qu'un tableau d'une ligne #}
+    {% elseif not isAdmin %}
+        {# Une fiche par site visible (un seul en pratique) #}
+        {% for site in sites %}
+            {% set siteUrl = 'http://' ~ site.domain ~ (apache_http_port != 80 ? ':' ~ apache_http_port : '') %}
+            <section class="card site-card">
+                <div class="site-card-header">
+                    <div>
+                        <h2>{{ site.domain }}</h2>
+                        <p class="muted">Créé le {{ site.createdAt|date('d/m/Y') }} à {{ site.createdAt|date('H:i') }}</p>
+                    </div>
+                    <div class="site-card-status">
+                        {{ include('site/_status.html.twig', {site: site, siteHealthResult: siteHealthResults[site.id] ?? null}) }}
+                        <a class="button" href="{{ siteUrl }}" target="_blank" rel="noopener">Ouvrir le site</a>
+                    </div>
+                </div>
+
+                <div class="access-groups">
+                    <div class="access-group">
+                        <h3>FTP</h3>
+                        {# Identifiant FTP si le site a un compte, sinon on indique de contacter l'admin #}
+                        {% if site.hasFtpAccount %}
+                            <dl class="access-list">
+                                {{ ui.access_row('Serveur', ftp_host ~ ':' ~ ftp_port) }}
+                                {{ ui.access_row('Identifiant', site.ftpUser) }}
+                            </dl>
+                        {% else %}
+                            <p class="muted">Pas encore de compte FTP. Demande-le à l'administrateur.</p>
+                        {% endif %}
+                    </div>
+                    <div class="access-group">
+                        <h3>Base de données</h3>
+                        <dl class="access-list">
+                            {{ ui.access_row('Serveur', 'localhost', false) }}
+                            {{ ui.access_row('Base', site.databaseName) }}
+                            {{ ui.access_row('Utilisateur', site.databaseUser) }}
+                        </dl>
+                    </div>
+                </div>
+                <p class="muted small">Mot de passe perdu ? Seul l'administrateur peut en générer un nouveau.</p>
+            </section>
+        {% endfor %}
+
+    {# Admin : tableau de tous les sites avec leurs actions #}
+    {% else %}
+        <div class="card table-card">
+            <table class="table table-responsive">
+                <thead>
+                    <tr>
+                        <th scope="col">Site</th>
+                        <th scope="col">Etat</th>
+                        <th scope="col">Base de données</th>
+                        <th scope="col">FTP</th>
+                        <th scope="col">Créé le</th>
+                        <th scope="col" class="actions"><span class="visually-hidden">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {# Une ligne par site #}
+                    {% for site in sites %}
+                        {# Le port n'est ajoute au lien que s'il est different du port HTTP standard (80) #}
+                        {% set siteUrl = 'http://' ~ site.domain ~ (apache_http_port != 80 ? ':' ~ apache_http_port : '') %}
+                        <tr>
+                            <td data-label="Site">
+                                <div class="site-cell">
+                                    <span class="site-name">{{ site.name }}</span>
+                                    <a class="site-domain" href="{{ siteUrl }}" target="_blank" rel="noopener">{{ site.domain }}</a>
+                                </div>
+                            </td>
+                            <td data-label="Etat">
+                                {{ include('site/_status.html.twig', {site: site, siteHealthResult: siteHealthResults[site.id] ?? null}) }}
+                            </td>
+                            <td data-label="Base de données"><code>{{ site.databaseName }}</code></td>
+                            {# Identifiant FTP si le site a un compte FTP, sinon "aucun compte" #}
+                            <td data-label="FTP">
+                                {% if site.hasFtpAccount %}
+                                    <code>{{ site.ftpUser }}</code>
+                                {% else %}
+                                    <span class="muted">aucun compte</span>
+                                {% endif %}
+                            </td>
+                            <td data-label="Créé le" class="nowrap">{{ site.createdAt|date('d/m/Y') }}</td>
+                            {# Actions : suspendre ou reactiver en acces direct, le reste dans le menu "Plus" #}
+                            <td class="actions">
+                                <div class="row-actions">
+                                    {# Si le site est suspendu on propose de le reactiver, sinon de le suspendre (avec confirmation) #}
+                                    {% if site.suspended %}
+                                        <form method="post" action="{{ path('site_reactivate', {id: site.id}) }}">
+                                            <input type="hidden" name="_token" value="{{ csrf_token('reactivate-site-' ~ site.id) }}">
+                                            <button type="submit" class="button button-small">Réactiver</button>
+                                        </form>
+                                    {% else %}
+                                        {# Le controleur Stimulus "confirm" demande une validation avant d'envoyer la suspension #}
+                                        <form method="post"
+                                              action="{{ path('site_suspend', {id: site.id}) }}"
+                                              data-controller="confirm"
+                                              data-confirm-title-value="Suspendre {{ site.domain }} ?"
+                                              data-confirm-message-value="Le site affichera la page de suspension, l'accès à la base {{ site.databaseName }} sera coupé et le compte panel {{ site.name }} ne pourra plus se connecter. Rien n'est supprimé : le site pourra être réactivé."
+                                              data-confirm-button-value="Suspendre"
+                                              data-confirm-tone-value="warning"
+                                              data-action="submit->confirm#askConfirmation">
+                                            <input type="hidden" name="_token" value="{{ csrf_token('suspend-site-' ~ site.id) }}">
+                                            <button type="submit" class="button button-small">Suspendre</button>
+                                        </form>
+                                    {% endif %}
+
+                                    {# Autres actions, regroupees pour alleger la ligne #}
+                                    <details class="menu" name="site-actions" data-controller="menu">
+                                        <summary class="button button-small button-ghost" aria-label="Autres actions pour {{ site.domain }}">Plus</summary>
+                                        <div class="menu-panel">
+                                            {# Nouveau mot de passe FTP (ou creation du compte), avec confirmation car l'ancien mot de passe ne marchera plus #}
+                                            <form method="post"
+                                                  action="{{ path('site_ftp_password', {id: site.id}) }}"
+                                                  data-controller="confirm"
+                                                  data-confirm-title-value="{{ site.hasFtpAccount ? 'Nouveau mot de passe FTP ?' : 'Créer le compte FTP ?' }}"
+                                                  data-confirm-message-value="{{ site.hasFtpAccount ? 'Un nouveau mot de passe FTP sera généré pour ' ~ site.domain ~ '. L\'ancien ne fonctionnera plus.' : 'Le compte FTP ' ~ site.name ~ ' sera créé pour ' ~ site.domain ~ '.' }}"
+                                                  data-confirm-button-value="{{ site.hasFtpAccount ? 'Générer' : 'Créer' }}"
+                                                  data-action="submit->confirm#askConfirmation">
+                                                <input type="hidden" name="_token" value="{{ csrf_token('ftp-password-site-' ~ site.id) }}">
+                                                <button type="submit" class="menu-item">{{ site.hasFtpAccount ? 'Nouveau mot de passe FTP' : 'Créer le compte FTP' }}</button>
+                                            </form>
+
+                                            {# Le controleur Stimulus "confirm" demande une validation avant d'envoyer la suppression #}
+                                            <form method="post"
+                                                  action="{{ path('site_delete', {id: site.id}) }}"
+                                                  data-controller="confirm"
+                                                  data-confirm-title-value="Supprimer {{ site.domain }} ?"
+                                                  data-confirm-message-value="Le vhost, les fichiers, la base {{ site.databaseName }}, son utilisateur et le compte panel {{ site.name }} seront effacés définitivement. Cette action est irréversible."
+                                                  data-confirm-button-value="Supprimer définitivement"
+                                                  data-confirm-tone-value="danger"
+                                                  data-action="submit->confirm#askConfirmation">
+                                                <input type="hidden" name="_token" value="{{ csrf_token('delete-site-' ~ site.id) }}">
+                                                <button type="submit" class="menu-item menu-item-danger">Supprimer le site</button>
+                                            </form>
+                                        </div>
+                                    </details>
+                                </div>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% endif %}
+{% endblock %}

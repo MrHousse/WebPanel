@@ -1,0 +1,22 @@
+# Vhost du site {{ site.name }} - fichier genere par le panel, ne pas modifier a la main
+# Il sera ecrase ou supprime par le panel
+
+<VirtualHost *:{{ httpPort }}>
+    ServerName {{ site.domain }}
+    ServerAlias www.{{ site.domain }}
+    DocumentRoot {{ publicDirectory }}
+
+    <Directory {{ publicDirectory }}>
+        Options -Indexes +FollowSymLinks
+        AllowOverride All
+        Require all granted
+    </Directory>
+
+    # PHP des sites : pool php-fpm commun "www" (utilisateur apache)
+    <FilesMatch \.(php|phar)$>
+        SetHandler "proxy:unix:/run/php-fpm/www.sock|fcgi://localhost"
+    </FilesMatch>
+
+    ErrorLog /var/log/httpd/sites/{{ site.name }}-error.log
+    CustomLog /var/log/httpd/sites/{{ site.name }}-access.log combined
+</VirtualHost>
